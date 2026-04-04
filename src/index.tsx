@@ -2017,20 +2017,52 @@ app.get('/admin', (c) => {
       document.getElementById('adminWelcome').textContent = 'Logged in as ' + (name || 'Admin');
     }
 
-    // Auth check
+    // Auth check — fast path: trust localStorage, then verify in background
     async function checkAdminAuth() {
+      // Step 1: Fast check from localStorage (instant — no network)
       if (!token) { showGate('You must be signed in as an administrator.'); return; }
+      if (user && user.is_admin) {
+        // Show admin immediately from cached data
+        showAdmin(user.name);
+        loadOverview();
+        switchTab('overview');
+        // Then silently re-verify in background (refresh user data)
+        try {
+          const controller = new AbortController();
+          const tid = setTimeout(() => controller.abort(), 8000);
+          const res = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + token }, signal: controller.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const data = await res.json();
+            if (!data.is_admin) {
+              // Token valid but admin revoked — sign out
+              localStorage.removeItem('bazaarpk_token');
+              localStorage.removeItem('bazaarpk_user');
+              window.location.href = '/login?redirect=/admin';
+            } else {
+              localStorage.setItem('bazaarpk_user', JSON.stringify(data));
+            }
+          }
+        } catch(e) { /* silent — already showing admin from cache */ }
+        return;
+      }
+      // Step 2: No cached admin — do full network check with timeout
       try {
-        const res = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + token } });
-        if (!res.ok) throw new Error('Session expired');
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 10000);
+        const res = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + token }, signal: controller.signal });
+        clearTimeout(tid);
+        if (!res.ok) throw new Error('Session expired. Please sign in again.');
         const data = await res.json();
-        if (!data.id) throw new Error('Not logged in');
+        if (!data.id) throw new Error('Not logged in.');
         if (!data.is_admin) { showGate('Your account does not have admin access.'); return; }
+        localStorage.setItem('bazaarpk_user', JSON.stringify(data));
         showAdmin(data.name);
         loadOverview();
         switchTab('overview');
       } catch(e) {
-        showGate(e.message || 'Authentication failed. Please sign in again.');
+        if (e.name === 'AbortError') showGate('Connection timed out. Please refresh the page.');
+        else showGate(e.message || 'Authentication failed. Please sign in again.');
       }
     }
 
