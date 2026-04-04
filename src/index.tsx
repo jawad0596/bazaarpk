@@ -4,6 +4,7 @@ import { serveStatic } from 'hono/cloudflare-workers'
 
 type Bindings = {
   DB: D1Database
+  RESEND_API_KEY?: string
 }
 
 const app = new Hono<{ Bindings: Bindings }>()
@@ -41,9 +42,136 @@ app.use('/static/*', serveStatic({ root: './public' }))
 
 // ─── HELPERS ────────────────────────────────────────────────────────────────
 const CATEGORIES = [
-  'Mobiles', 'Electronics', 'Cars', 'Bikes', 'Property',
+  'Mobile & Computers', 'Cars', 'Bikes', 'Property',
   'Furniture', 'Fashion', 'Kids', 'Services', 'Jobs', 'Animals', 'Books', 'Sports', 'Other'
 ]
+
+// Category-specific configuration
+const CATEGORY_CONFIG: Record<string, any> = {
+  'Mobile & Computers': {
+    icon: '📱',
+    subCategories: ['Mobile Phone', 'Tablet', 'Laptop', 'Desktop', 'Accessories', 'Other'],
+    extraFields: ['ram', 'rom', 'display_size', 'processor'],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'used', label: 'Used' },
+      { value: 'refurbished', label: 'Refurbished' },
+      { value: 'for_parts', label: 'For Parts / Not Working' }
+    ]
+  },
+  'Cars': {
+    icon: '🚗',
+    subCategories: ['Sedan', 'SUV', 'Hatchback', 'Pickup/Truck', 'Van/Bus', 'Other'],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'used', label: 'Used' },
+      { value: 'for_parts', label: 'For Parts' }
+    ]
+  },
+  'Bikes': {
+    icon: '🏍️',
+    subCategories: ['Motorcycle', 'Scooter', 'Bicycle', 'Other'],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'used', label: 'Used' },
+      { value: 'for_parts', label: 'For Parts' }
+    ]
+  },
+  'Property': {
+    icon: '🏠',
+    subCategories: ['House', 'Flat/Apartment', 'Plot', 'Commercial', 'Warehouse', 'Other'],
+    extraFields: ['property_type', 'area_size', 'area_unit'],
+    conditionOptions: [
+      { value: 'plot', label: 'Plot / Land (Under Construction)' },
+      { value: 'constructed', label: 'Constructed Building' },
+      { value: 'new', label: 'Newly Built' },
+      { value: 'used', label: 'Existing / Old' }
+    ],
+    areaUnits: ['Marla', 'Kanal', 'Square Feet', 'Square Yards', 'Acres']
+  },
+  'Furniture': {
+    icon: '🛋️',
+    subCategories: ['Sofa/Chairs', 'Beds', 'Tables/Desks', 'Cupboards/Wardrobes', 'Kitchen', 'Other'],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'used', label: 'Used' },
+      { value: 'refurbished', label: 'Refurbished' }
+    ]
+  },
+  'Fashion': {
+    icon: '👗',
+    subCategories: ["Men's Clothing", "Women's Clothing", "Kids' Clothing", 'Shoes', 'Watches', 'Jewellery', 'Bags', 'Other'],
+    conditionOptions: [
+      { value: 'new', label: 'New with Tags' },
+      { value: 'like_new', label: 'Like New' },
+      { value: 'used', label: 'Used' }
+    ]
+  },
+  'Kids': {
+    icon: '🧸',
+    subCategories: ['Toys', 'Strollers', 'Baby Gear', 'Books', 'Clothing', 'Other'],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'like_new', label: 'Like New' },
+      { value: 'used', label: 'Used' }
+    ]
+  },
+  'Services': {
+    icon: '🔧',
+    subCategories: ['Home Repair', 'Plumbing', 'Electrical', 'Cleaning', 'Tutoring', 'IT Services', 'Event Planning', 'Other'],
+    conditionOptions: []  // No condition for services
+  },
+  'Jobs': {
+    icon: '💼',
+    subCategories: [
+      'Accounting / Finance', 'Administration', 'Architecture / Interior Design',
+      'Call Centre / Customer Service', 'Construction / Labour',
+      'Content Writing / Editing', 'Data Entry / Back Office',
+      'Delivery / Driver', 'Education / Teaching',
+      'Engineering', 'Graphic Design / Web',
+      'Health / Medical', 'Hotel / Restaurant',
+      'IT / Software', 'Legal',
+      'Management', 'Marketing / Sales',
+      'Mechanic / Technical', 'Part Time',
+      'Real Estate', 'Security / Safety',
+      'Tailor / Stitching', 'Warehouse / Store',
+      'Other'
+    ],
+    extraFields: ['job_type', 'salary_type'],
+    conditionOptions: []  // No condition for jobs
+  },
+  'Animals': {
+    icon: '🐾',
+    subCategories: ['Cow', 'Goat', 'Sheep', 'Buffalo', 'Horse', 'Camel', 'Cat', 'Dog', 'Birds', 'Fish', 'Hen / Poultry', 'Other'],
+    extraFields: ['animal_gender', 'animal_age', 'animal_age_unit'],
+    conditionOptions: []  // No condition — age used instead
+  },
+  'Books': {
+    icon: '📚',
+    subCategories: ['Textbooks', 'Islamic', 'Fiction / Novels', 'Self Help', 'Comics', 'Magazines', 'Other'],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'used', label: 'Used' }
+    ]
+  },
+  'Sports': {
+    icon: '⚽',
+    subCategories: ['Cricket', 'Football', 'Badminton', 'Gym Equipment', 'Cycling', 'Other'],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'used', label: 'Used' }
+    ]
+  },
+  'Other': {
+    icon: '📦',
+    subCategories: [],
+    conditionOptions: [
+      { value: 'new', label: 'New' },
+      { value: 'used', label: 'Used' },
+      { value: 'refurbished', label: 'Refurbished' }
+    ]
+  }
+}
 const CITIES = [
   'Karachi', 'Lahore', 'Islamabad', 'Rawalpindi', 'Faisalabad',
   'Multan', 'Peshawar', 'Quetta', 'Sialkot', 'Gujranwala', 'Hyderabad', 'Other'
@@ -64,19 +192,53 @@ function generateOtpCode(): string {
   return String(arr[0] % 1000000).padStart(6, '0')
 }
 
-async function sendOtpEmail(email: string, code: string, purpose: 'email_verify' | 'login' = 'email_verify'): Promise<boolean> {
+async function sendOtpEmail(email: string, code: string, purpose: 'email_verify' | 'login' = 'email_verify', env?: any): Promise<{sent: boolean, debugCode?: string}> {
   const subject = purpose === 'email_verify'
     ? 'Verify your BazaarPK email address'
     : 'Your BazaarPK login OTP'
-
-  const heading = purpose === 'email_verify'
-    ? '✅ Verify Your Email Address'
-    : '🔐 Your Login OTP'
-
+  const heading = purpose === 'email_verify' ? 'Verify Your Email Address' : 'Your Login OTP'
   const bodyMsg = purpose === 'email_verify'
     ? 'You registered on BazaarPK. Enter the code below to verify your email and activate your account.'
     : 'Enter this code to complete your sign-in.'
 
+  const htmlBody = `<!DOCTYPE html><html><head><meta charset="UTF-8"></head>
+  <body style="margin:0;padding:0;background:#f3f4f6;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:30px 0;">
+  <tr><td align="center">
+  <table width="500" cellpadding="0" cellspacing="0" style="background:white;border-radius:12px;overflow:hidden;border:1px solid #e5e7eb;">
+  <tr><td style="background:#16a34a;padding:24px;text-align:center;">
+    <h1 style="color:white;margin:0;font-size:24px;font-family:Arial,sans-serif;">Bazaar<span style="color:#bbf7d0;">PK</span></h1>
+    <p style="color:#dcfce7;margin:4px 0 0;font-size:13px;font-family:Arial,sans-serif;">Pakistan's Trusted Marketplace</p>
+  </td></tr>
+  <tr><td style="padding:32px;text-align:center;font-family:Arial,sans-serif;">
+    <h2 style="color:#111827;margin-top:0;font-size:20px;">${heading}</h2>
+    <p style="color:#4b5563;font-size:15px;line-height:1.6;">${bodyMsg}</p>
+    <div style="background:#f0fdf4;border:2px solid #16a34a;border-radius:12px;padding:24px;margin:24px 0;">
+      <p style="margin:0 0 8px;color:#166534;font-size:12px;letter-spacing:2px;text-transform:uppercase;">Verification Code</p>
+      <span style="font-size:42px;font-weight:900;letter-spacing:10px;color:#15803d;font-family:Courier,monospace;">${code}</span>
+    </div>
+    <p style="color:#6b7280;font-size:13px;">Expires in <strong>10 minutes</strong>. Do not share with anyone.</p>
+    <hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0;">
+    <p style="color:#9ca3af;font-size:11px;margin:0;">© 2026 BazaarPK | <a href="https://bazaarpk.com" style="color:#16a34a;">bazaarpk.com</a></p>
+  </td></tr>
+  </table></td></tr></table></body></html>`
+
+  // Try Resend API (primary — configure RESEND_API_KEY secret in Cloudflare Pages)
+  const resendKey = env?.RESEND_API_KEY
+  if (resendKey) {
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${resendKey}` },
+        body: JSON.stringify({ from: 'BazaarPK <noreply@bazaarpk.com>', to: [email], subject, html: htmlBody })
+      })
+      const txt = await res.text()
+      console.log(`Resend to ${email}: status=${res.status}`)
+      if (res.ok) return { sent: true }
+    } catch (e) { console.error('Resend error:', e) }
+  }
+
+  // Try MailChannels (free until Aug 2024 — may work for some CF accounts)
   try {
     const res = await fetch('https://api.mailchannels.net/tx/v1/send', {
       method: 'POST',
@@ -84,33 +246,16 @@ async function sendOtpEmail(email: string, code: string, purpose: 'email_verify'
       body: JSON.stringify({
         personalizations: [{ to: [{ email }] }],
         from: { email: 'noreply@bazaarpk.com', name: 'BazaarPK' },
-        subject,
-        content: [{
-          type: 'text/html',
-          value: `
-            <div style="font-family:Arial,sans-serif;max-width:500px;margin:0 auto;background:#f9fafb;padding:24px;border-radius:12px;">
-              <div style="background:#16a34a;padding:20px 24px;border-radius:8px 8px 0 0;text-align:center;">
-                <h1 style="color:white;margin:0;font-size:22px;">Bazaar<span style="color:#bbf7d0;">PK</span></h1>
-              </div>
-              <div style="background:white;padding:28px;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 8px 8px;text-align:center;">
-                <h2 style="color:#111827;margin-top:0;">${heading}</h2>
-                <p style="color:#4b5563;font-size:15px;">${bodyMsg}</p>
-                <div style="background:#f0fdf4;border:2px dashed #16a34a;border-radius:12px;padding:20px;margin:20px 0;">
-                  <span style="font-size:40px;font-weight:900;letter-spacing:12px;color:#15803d;font-family:monospace;">${code}</span>
-                </div>
-                <p style="color:#6b7280;font-size:13px;">This code expires in <strong>10 minutes</strong>. Do not share it with anyone.</p>
-                <p style="color:#9ca3af;font-size:12px;margin-top:20px;">If you did not request this, please ignore this email.</p>
-              </div>
-            </div>
-          `
-        }]
+        subject, content: [{ type: 'text/html', value: htmlBody }]
       })
     })
-    return res.ok || res.status === 202
-  } catch (e) {
-    console.error('sendOtpEmail failed:', e)
-    return false
-  }
+    console.log(`MailChannels to ${email}: status=${res.status}`)
+    if (res.status === 202) return { sent: true }
+  } catch (e) { console.error('MailChannels error:', e) }
+
+  // No provider succeeded — store code for admin lookup
+  console.log(`OTP NOT SENT via email — code for ${email}: ${code}`)
+  return { sent: false, debugCode: code }
 }
 
 // SHA-256 password hashing using Web Crypto API (available in Cloudflare Workers)
@@ -501,13 +646,14 @@ app.post('/api/listings', async (c) => {
     const { DB } = c.env
     const body = await c.req.json()
     const { title, description, price, price_negotiable, category, sub_category,
-            condition, city, area, photo_ids, upload_token, photos: legacyPhotos, user_id } = body
+            condition, city, area, photo_ids, upload_token, photos: legacyPhotos, user_id, extra_data } = body
 
     // ── Input sanitization ──
     const safeTitle = sanitize(title, 150)
     const safeDesc  = sanitize(description, 2000)
     const safeArea  = sanitize(area, 100)
     const safePrice = Math.max(0, Math.min(999999999, parseInt(price) || 0))
+    const safeExtraData = extra_data ? sanitize(extra_data, 1000) : null
 
     if (!safeTitle || !safePrice || !category || !city || !user_id) {
       return c.json({ error: 'Missing required fields' }, 400)
@@ -551,14 +697,15 @@ app.post('/api/listings', async (c) => {
 
     const result = await DB.prepare(`
       INSERT INTO listings (user_id, title, description, price, price_negotiable, category,
-                            sub_category, condition, city, area, photos, expires_at, photo_status, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            sub_category, condition, city, area, photos, expires_at, photo_status, status, extra_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       user_id, safeTitle, safeDesc, safePrice, price_negotiable ? 1 : 0,
-      category, sub_category || null, condition || 'used', city, safeArea,
+      category, sub_category || null, condition || 'other', city, safeArea,
       JSON.stringify(finalPhotoUrls), expiresAt,
       'pending_review',
-      'pending'
+      'pending',
+      safeExtraData
     ).run()
 
     const listingId = result.meta.last_row_id
@@ -629,15 +776,15 @@ app.post('/api/auth/register', async (c) => {
     await DB.prepare(`INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, 'email_verify', ?)`)
       .bind(email, otpCode, otpExpiry).run()
 
-    const sent = await sendOtpEmail(email, otpCode, 'email_verify')
+    const emailResult = await sendOtpEmail(email, otpCode, 'email_verify', c.env)
 
     return c.json({
       success: true,
       requiresVerification: true,
       email,
-      message: sent
+      message: emailResult.sent
         ? 'Account created! Check your email for the 6-digit verification code.'
-        : 'Account created. Email delivery may be delayed — check spam or try resending.',
+        : 'Account created. A verification code has been generated — if you do not receive an email within 2 minutes, use the Resend button on the next page.',
       userId
     }, 201)
   } catch (e: any) {
@@ -685,7 +832,7 @@ app.post('/api/auth/login', async (c) => {
       await DB.prepare(`UPDATE otp_codes SET used=1 WHERE email=? AND purpose='email_verify'`).bind(email).run()
       await DB.prepare(`INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, 'email_verify', ?)`)
         .bind(email, otpCode, otpExpiry).run()
-      await sendOtpEmail(email, otpCode, 'email_verify')
+      await sendOtpEmail(email, otpCode, 'email_verify', c.env)
       return c.json({
         error: 'Email not verified',
         requiresVerification: true,
@@ -755,10 +902,10 @@ app.post('/api/auth/send-otp', async (c) => {
     await DB.prepare(`INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, 'email_verify', ?)`)
       .bind(email, otpCode, otpExpiry).run()
 
-    const sent = await sendOtpEmail(email, otpCode, 'email_verify')
+    const emailResult = await sendOtpEmail(email, otpCode, 'email_verify', c.env)
     return c.json({
       success: true,
-      message: sent ? 'Verification code sent to your email.' : 'Code generated. Email may be delayed — check spam folder.'
+      message: emailResult.sent ? 'Verification code sent to your email.' : 'Code generated. If you do not receive an email within 2 minutes, please check your spam folder or contact support.'
     })
   } catch (e: any) {
     console.error('POST /api/auth/send-otp error:', e)
@@ -1270,7 +1417,7 @@ const navHtml = (activePage = '') => `
       <div class="hidden lg:flex flex-shrink-0">
         <select onchange="window.location.href='/listings?category='+this.value" class="border border-gray-200 rounded-lg px-3 py-2 text-sm text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-orange-400 cursor-pointer font-medium">
           <option value="">☰ All Categories</option>
-          ${['Mobiles','Cars','Property','Electronics','Furniture','Fashion','Books','Sports','Other'].map(c => `<option value="${c}">${c}</option>`).join('')}
+          ${['Mobile & Computers','Cars','Property','Furniture','Fashion','Books','Sports','Animals','Jobs','Services','Other'].map(c => `<option value="${c}">${c}</option>`).join('')}
         </select>
       </div>
       <!-- Search bar -->
@@ -1377,10 +1524,10 @@ const footerHtml = `
       <div>
         <h4 class="text-white font-semibold mb-3 text-sm">Categories</h4>
         <ul class="space-y-2 text-sm">
-          <li><a href="/listings?category=Mobiles" class="hover:text-green-400 transition-colors">Mobiles</a></li>
+          <li><a href="/listings?category=Mobile+%26+Computers" class="hover:text-green-400 transition-colors">Mobile & Computers</a></li>
           <li><a href="/listings?category=Cars" class="hover:text-green-400 transition-colors">Cars</a></li>
           <li><a href="/listings?category=Property" class="hover:text-green-400 transition-colors">Property</a></li>
-          <li><a href="/listings?category=Electronics" class="hover:text-green-400 transition-colors">Electronics</a></li>
+          <li><a href="/listings?category=Jobs" class="hover:text-green-400 transition-colors">Jobs</a></li>
           <li><a href="/listings?category=Furniture" class="hover:text-green-400 transition-colors">Furniture</a></li>
         </ul>
       </div>
@@ -1664,7 +1811,7 @@ app.get('/', async (c) => {
   } catch (e) { console.error('Home listings error:', e) }
 
   const catIcons: Record<string, string> = {
-    'Mobiles': '📱', 'Cars': '🚗', 'Property': '🏠', 'Electronics': '💻',
+    'Mobile & Computers': '📱', 'Cars': '🚗', 'Property': '🏠',
     'Furniture': '🛋️', 'Fashion': '👗', 'Bikes': '🏍️', 'Jobs': '💼',
     'Kids': '🧸', 'Services': '🔧', 'Animals': '🐾', 'Sports': '⚽', 'Books': '📚', 'Other': '📦'
   }
@@ -2215,7 +2362,7 @@ app.get('/', async (c) => {
 // ─── LISTINGS PAGE ───────────────────────────────────────────────────────────
 app.get('/listings', (c) => {
   const catIcons: Record<string, string> = {
-    'Mobiles': '📱', 'Cars': '🚗', 'Property': '🏠', 'Electronics': '💻',
+    'Mobile & Computers': '📱', 'Cars': '🚗', 'Property': '🏠',
     'Furniture': '🛋️', 'Fashion': '👗', 'Bikes': '🏍️', 'Jobs': '💼',
     'Kids': '🧸', 'Services': '🔧', 'Animals': '🐾', 'Sports': '⚽', 'Books': '📚', 'Other': '📦'
   }
@@ -2422,7 +2569,7 @@ app.get('/listings/:id', async (c) => {
     </div>
     ${footerHtml}
     <script>
-    const catIcons = {"Mobiles":"📱","Cars":"🚗","Property":"🏠","Electronics":"💻","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"};
+    const catIcons = {"Mobile & Computers":"📱","Cars":"🚗","Property":"🏠","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"};
     function formatPrice(p) {
       if (p >= 10000000) return 'Rs ' + (p/10000000).toFixed(1) + ' Cr';
       if (p >= 100000) return 'Rs ' + (p/100000).toFixed(1) + ' Lac';
@@ -2476,11 +2623,27 @@ app.get('/listings/:id', async (c) => {
                   \${l.price_negotiable ? '<span class="text-sm bg-green-50 text-green-700 border border-green-200 px-2.5 py-1 rounded-lg font-medium">Negotiable</span>' : ''}
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5 text-sm">
-                  <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Condition</div><div class="font-semibold capitalize">\${l.condition}</div></div>
+                  \${l.category !== 'Animals' && l.category !== 'Jobs' && l.category !== 'Services' ? \`<div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Condition</div><div class="font-semibold capitalize">\${l.condition||'—'}</div></div>\` : ''}
                   <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Location</div><div class="font-semibold">\${l.city}\${l.area?', '+l.area:''}</div></div>
                   <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Views</div><div class="font-semibold">👁 \${l.views}</div></div>
                   <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Expires</div><div class="font-semibold text-xs">\${expiryDate}</div></div>
                 </div>
+                \${(()=>{
+                  let ed = {};
+                  try { ed = JSON.parse(l.extra_data||'{}'); } catch(e){}
+                  const badges = [];
+                  if (ed.ram) badges.push(['RAM', ed.ram]);
+                  if (ed.storage) badges.push(['Storage', ed.storage]);
+                  if (ed.display) badges.push(['Display', ed.display]);
+                  if (ed.processor) badges.push(['Processor', ed.processor]);
+                  if (ed.animal_gender) badges.push(['Gender', ed.animal_gender]);
+                  if (ed.animal_age) badges.push(['Age', ed.animal_age]);
+                  if (ed.property_area) badges.push(['Area', ed.property_area]);
+                  if (ed.job_type) badges.push(['Job Type', ed.job_type]);
+                  if (ed.salary_type) badges.push(['Salary', ed.salary_type]);
+                  if (!badges.length) return '';
+                  return \`<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5 text-sm">\${badges.map(([k,v])=>\`<div class="bg-blue-50 rounded-lg p-3"><div class="text-xs text-blue-500 mb-1">\${k}</div><div class="font-semibold text-blue-800">\${v}</div></div>\`).join('')}</div>\`;
+                })()}
                 <h3 class="font-bold text-gray-900 mb-2">Description</h3>
                 <p class="text-gray-600 leading-relaxed whitespace-pre-wrap text-sm">\${l.description || 'No description provided.'}</p>
               </div>
@@ -2746,6 +2909,7 @@ app.get('/verify-email', (c) => {
         <p class="text-center text-xs text-gray-400 mt-4">
           Wrong email? <a href="/register" class="text-green-600 hover:underline">Register again</a>
           &nbsp;·&nbsp; Already verified? <a href="/login" class="text-green-600 hover:underline">Sign in</a>
+          <br><span class="mt-1 inline-block">Not receiving emails? Contact us at <a href="mailto:support@bazaarpk.com" class="text-green-600 hover:underline">support@bazaarpk.com</a></span>
         </p>
       </div>
     </div>
@@ -2898,27 +3062,154 @@ app.get('/post-ad', (c) => {
           <div class="grid grid-cols-2 gap-4">
             <div>
               <label class="block text-sm font-semibold text-gray-700 mb-1.5">Category *</label>
-              <select id="category" required class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+              <select id="category" required class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" onchange="onCategoryChange()">
                 <option value="">Select category</option>
                 ${CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('')}
               </select>
             </div>
-            <div>
+            <div id="subCategoryBox" class="hidden">
+              <label class="block text-sm font-semibold text-gray-700 mb-1.5">Sub-Category *</label>
+              <select id="sub_category" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                <option value="">Select sub-category</option>
+              </select>
+            </div>
+            <!-- Condition (shown for most categories, hidden for Animals/Jobs/Services) -->
+            <div id="conditionBox">
               <label class="block text-sm font-semibold text-gray-700 mb-1.5">Condition *</label>
-              <select id="condition" required class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+              <select id="condition" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
                 <option value="used">Used</option>
                 <option value="new">New</option>
                 <option value="refurbished">Refurbished</option>
               </select>
             </div>
           </div>
+
+          <!-- ── Animals Extra Fields ── -->
+          <div id="animalFields" class="hidden space-y-4">
+            <div class="grid grid-cols-2 gap-4">
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Gender</label>
+                <select id="animal_gender" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <option value="">Select gender</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="Pair">Pair (Male + Female)</option>
+                  <option value="Unknown">Unknown</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Age</label>
+                <div class="flex gap-2">
+                  <input type="number" id="animal_age" min="0" max="99" class="w-24 border border-gray-200 rounded-xl px-3 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder="e.g. 2">
+                  <select id="animal_age_unit" class="flex-1 border border-gray-200 rounded-xl px-3 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                    <option value="months">Months</option>
+                    <option value="years" selected>Years</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ── Property Extra Fields ── -->
+          <div id="propertyFields" class="hidden space-y-4">
+            <div class="grid grid-cols-2 gap-4">
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Area Size *</label>
+                <input type="number" id="property_area_size" min="1" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder="e.g. 10">
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Area Unit</label>
+                <select id="property_area_unit" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <option value="Marla">Marla</option>
+                  <option value="Kanal">Kanal</option>
+                  <option value="Square Feet">Square Feet</option>
+                  <option value="Square Yards">Square Yards</option>
+                  <option value="Acres">Acres</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- ── Mobile & Computers Extra Fields ── -->
+          <div id="mobileComputerFields" class="hidden space-y-4">
+            <div class="grid grid-cols-2 gap-4">
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">RAM</label>
+                <select id="device_ram" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <option value="">Select RAM</option>
+                  <option value="1GB">1 GB</option>
+                  <option value="2GB">2 GB</option>
+                  <option value="3GB">3 GB</option>
+                  <option value="4GB">4 GB</option>
+                  <option value="6GB">6 GB</option>
+                  <option value="8GB">8 GB</option>
+                  <option value="12GB">12 GB</option>
+                  <option value="16GB">16 GB</option>
+                  <option value="32GB">32 GB</option>
+                  <option value="64GB">64 GB</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Storage (ROM)</label>
+                <select id="device_rom" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <option value="">Select Storage</option>
+                  <option value="16GB">16 GB</option>
+                  <option value="32GB">32 GB</option>
+                  <option value="64GB">64 GB</option>
+                  <option value="128GB">128 GB</option>
+                  <option value="256GB">256 GB</option>
+                  <option value="512GB">512 GB</option>
+                  <option value="1TB">1 TB</option>
+                  <option value="2TB">2 TB</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Display Size</label>
+                <input type="text" id="device_display" maxlength="20" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder='e.g. 6.7" or 15.6"'>
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Processor</label>
+                <input type="text" id="device_processor" maxlength="50" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder="e.g. Snapdragon 8 Gen 2 / Intel i7">
+              </div>
+            </div>
+          </div>
+
+          <!-- ── Jobs Extra Fields ── -->
+          <div id="jobFields" class="hidden space-y-4">
+            <div class="grid grid-cols-2 gap-4">
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Job Type</label>
+                <select id="job_type" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <option value="">Select type</option>
+                  <option value="Full Time">Full Time</option>
+                  <option value="Part Time">Part Time</option>
+                  <option value="Freelance / Contract">Freelance / Contract</option>
+                  <option value="Internship">Internship</option>
+                  <option value="Seasonal">Seasonal</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">Salary Type</label>
+                <select id="salary_type" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <option value="Monthly">Monthly</option>
+                  <option value="Daily">Daily (per day)</option>
+                  <option value="Hourly">Hourly</option>
+                  <option value="Commission">Commission Based</option>
+                  <option value="Negotiable">Negotiable</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
           <div>
             <label class="block text-sm font-semibold text-gray-700 mb-1.5">Description *</label>
             <textarea id="description" required rows="4" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none resize-none" placeholder="Describe your item in detail – condition, age, accessories included, reason for selling..."></textarea>
           </div>
           <div class="grid grid-cols-2 gap-4">
             <div>
-              <label class="block text-sm font-semibold text-gray-700 mb-1.5">Price (Rs) *</label>
+              <label class="block text-sm font-semibold text-gray-700 mb-1.5" id="priceLabel">Price (Rs) *</label>
               <input type="number" id="price" required min="1" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder="e.g. 150000">
             </div>
             <div class="flex items-end pb-1">
@@ -3144,6 +3435,62 @@ app.get('/post-ad', (c) => {
       setTimeout(function(){ e.classList.add('hidden'); }, 6000);
     }
 
+    // ── Category Configuration (mirrors server-side CATEGORY_CONFIG) ──────────
+    const CAT_CONFIG = ${JSON.stringify(Object.fromEntries(
+      Object.entries(CATEGORY_CONFIG).map(([k, v]) => [k, {
+        subCategories: v.subCategories,
+        extraFields: v.extraFields || [],
+        conditionOptions: v.conditionOptions
+      }])
+    ))};
+
+    function onCategoryChange() {
+      const cat = document.getElementById('category').value;
+      const cfg = CAT_CONFIG[cat] || {};
+
+      // ── Sub-category ──
+      const subBox = document.getElementById('subCategoryBox');
+      const subSel = document.getElementById('sub_category');
+      if (cfg.subCategories && cfg.subCategories.length > 0) {
+        subSel.innerHTML = '<option value="">Select sub-category</option>' +
+          cfg.subCategories.map(s => \`<option value="\${s}">\${s}</option>\`).join('');
+        subBox.classList.remove('hidden');
+      } else {
+        subBox.classList.add('hidden');
+      }
+
+      // ── Condition ──
+      const condBox = document.getElementById('conditionBox');
+      const condSel = document.getElementById('condition');
+      if (!cfg.conditionOptions || cfg.conditionOptions.length === 0) {
+        condBox.classList.add('hidden');
+        condSel.required = false;
+      } else {
+        condBox.classList.remove('hidden');
+        condSel.required = true;
+        condSel.innerHTML = cfg.conditionOptions.map(o => \`<option value="\${o.value}">\${o.label}</option>\`).join('');
+      }
+
+      // ── Extra fields visibility ──
+      const extras = cfg.extraFields || [];
+      document.getElementById('animalFields').classList.toggle('hidden', !extras.includes('animal_gender'));
+      document.getElementById('propertyFields').classList.toggle('hidden', !extras.includes('area_size'));
+      document.getElementById('mobileComputerFields').classList.toggle('hidden', !extras.includes('ram'));
+      document.getElementById('jobFields').classList.toggle('hidden', !extras.includes('job_type'));
+
+      // ── Price label ──
+      const pl = document.getElementById('priceLabel');
+      if (cat === 'Jobs') {
+        pl.textContent = 'Salary (Rs) *';
+      } else if (cat === 'Property') {
+        pl.textContent = 'Price / Rent (Rs) *';
+      } else if (cat === 'Services') {
+        pl.textContent = 'Rate / Price (Rs) *';
+      } else {
+        pl.textContent = 'Price (Rs) *';
+      }
+    }
+
     // ── Form Submit ──────────────────────────────────────────────────────────
     document.getElementById('adForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -3160,6 +3507,44 @@ app.get('/post-ad', (c) => {
         return;
       }
 
+      const cat = document.getElementById('category').value;
+      const cfg = CAT_CONFIG[cat] || {};
+
+      // Build extra fields into description metadata
+      const extraData = {};
+      if ((cfg.extraFields||[]).includes('animal_gender')) {
+        const g = document.getElementById('animal_gender').value;
+        const a = document.getElementById('animal_age').value;
+        const u = document.getElementById('animal_age_unit').value;
+        if (g) extraData.animal_gender = g;
+        if (a) extraData.animal_age = a + ' ' + u;
+      }
+      if ((cfg.extraFields||[]).includes('area_size')) {
+        const sz = document.getElementById('property_area_size').value;
+        const un = document.getElementById('property_area_unit').value;
+        if (sz) extraData.property_area = sz + ' ' + un;
+      }
+      if ((cfg.extraFields||[]).includes('ram')) {
+        const ram = document.getElementById('device_ram').value;
+        const rom = document.getElementById('device_rom').value;
+        const disp = document.getElementById('device_display').value;
+        const proc = document.getElementById('device_processor').value;
+        if (ram) extraData.ram = ram;
+        if (rom) extraData.storage = rom;
+        if (disp) extraData.display = disp;
+        if (proc) extraData.processor = proc;
+      }
+      if ((cfg.extraFields||[]).includes('job_type')) {
+        const jt = document.getElementById('job_type').value;
+        const st = document.getElementById('salary_type').value;
+        if (jt) extraData.job_type = jt;
+        if (st) extraData.salary_type = st;
+      }
+
+      const condEl = document.getElementById('condition');
+      const condVal = condEl && !condEl.closest('#conditionBox').classList.contains('hidden')
+        ? condEl.value : 'other';
+
       try {
         const res = await fetch('/api/listings', {
           method: 'POST',
@@ -3170,8 +3555,10 @@ app.get('/post-ad', (c) => {
             description: document.getElementById('description').value,
             price: parseInt(document.getElementById('price').value),
             price_negotiable: document.getElementById('negotiable').checked,
-            category: document.getElementById('category').value,
-            condition: document.getElementById('condition').value,
+            category: cat,
+            sub_category: document.getElementById('sub_category')?.value || '',
+            extra_data: Object.keys(extraData).length ? JSON.stringify(extraData) : null,
+            condition: condVal,
             city: document.getElementById('city').value,
             area: document.getElementById('area').value,
             photo_ids: _uploadedPhotoIds,
@@ -3200,6 +3587,12 @@ app.get('/post-ad', (c) => {
       document.getElementById('successMsg').classList.add('hidden');
       _uploadedPhotoIds = [];
       _uploadToken = 'ut_' + Math.random().toString(36).slice(2) + Date.now();
+      // Reset dynamic fields
+      document.getElementById('animalFields').classList.add('hidden');
+      document.getElementById('propertyFields').classList.add('hidden');
+      document.getElementById('mobileComputerFields').classList.add('hidden');
+      document.getElementById('jobFields').classList.add('hidden');
+      document.getElementById('subCategoryBox').classList.add('hidden');
     }
     </script>
   `))
@@ -3300,7 +3693,7 @@ app.get('/dashboard', (c) => {
           if (s === 'expired') return '<span class="bg-gray-100 text-gray-500 text-xs font-semibold px-2 py-0.5 rounded-full">Expired</span>';
           return '<span class="bg-gray-100 text-gray-600 text-xs font-semibold px-2 py-0.5 rounded-full">' + s + '</span>';
         };
-        const catIcons = {"Mobiles":"📱","Cars":"🚗","Property":"🏠","Electronics":"💻","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"};
+        const catIcons = {"Mobile & Computers":"📱","Cars":"🚗","Property":"🏠","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"};
         document.getElementById('myListings').innerHTML = items.map(l => \`
           <div class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
             <div class="w-12 h-12 bg-gray-100 rounded-lg flex items-center justify-center text-xl flex-shrink-0">\${catIcons[l.category]||'📦'}</div>
@@ -3846,6 +4239,32 @@ app.post('/api/admin/2fa/check', async (c) => {
 })
 
 // GET /api/admin/login-audit — last 50 login events
+// GET /api/admin/otp-lookup — admin can see recent OTPs (for when email delivery fails)
+app.get('/api/admin/otp-lookup', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const email = c.req.query('email')
+    let rows
+    if (email) {
+      rows = await DB.prepare(`
+        SELECT email, code, purpose, expires_at, used, created_at FROM otp_codes
+        WHERE email=? ORDER BY created_at DESC LIMIT 10
+      `).bind(email).all()
+    } else {
+      rows = await DB.prepare(`
+        SELECT email, code, purpose, expires_at, used, created_at FROM otp_codes
+        WHERE used=0 AND expires_at > datetime('now')
+        ORDER BY created_at DESC LIMIT 20
+      `).all()
+    }
+    return c.json({ otps: rows.results || [] })
+  } catch (e: any) {
+    return c.json({ error: 'Failed', detail: e?.message }, 500)
+  }
+})
+
 app.get('/api/admin/login-audit', async (c) => {
   const admin = await requireAdmin(c)
   if (!admin) return c.json({ error: 'Unauthorized' }, 401)
