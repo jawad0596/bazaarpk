@@ -1868,9 +1868,11 @@ app.get('/admin/login', (c) => {
         const data = await res.json();
         if (!res.ok) { showErr(data.error || 'Login failed. Check your email/password.'); btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return; }
         if (!data.user || !data.user.is_admin) { showErr('This account does not have admin access.'); btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return; }
-        // Save fresh session
+        // Save fresh session in both localStorage AND cookie
         localStorage.setItem('bazaarpk_token', data.token);
         localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
+        // Set cookie so server can verify without JS fetch
+        document.cookie = 'admin_token=' + data.token + '; path=/; max-age=604800; SameSite=Lax';
         // Go to admin dashboard
         window.location.href = '/admin';
       } catch(e) {
@@ -1889,12 +1891,39 @@ app.get('/admin/login', (c) => {
   `))
 })
 
-app.get('/admin', (c) => {
-  return c.html(baseHtml('Admin Dashboard', `
+app.get('/admin', async (c) => {
+  // Server-side auth check using cookie — no JS fetch needed
+  const { DB } = c.env
+  const cookieHeader = c.req.header('Cookie') || ''
+  const tokenMatch = cookieHeader.match(/admin_token=([^;]+)/)
+  const cookieToken = tokenMatch ? tokenMatch[1].trim() : null
+
+  if (cookieToken) {
+    try {
+      const row = await DB.prepare(`
+        SELECT u.id, u.is_admin, (u.first_name || ' ' || u.last_name) as name, u.email
+        FROM sessions s JOIN users u ON s.user_id = u.id
+        WHERE s.token = ? AND s.expires_at > datetime('now')
+      `).bind(cookieToken).first<any>()
+      if (!row || !row.is_admin) {
+        return c.redirect('/admin/login', 302)
+      }
+      // Valid admin — serve the dashboard directly with user data embedded
+      return c.html(adminDashboardHtml(row.name, cookieToken))
+    } catch(e) {
+      return c.redirect('/admin/login', 302)
+    }
+  }
+  // No cookie — redirect to login
+  return c.redirect('/admin/login', 302)
+})
+
+function adminDashboardHtml(adminName: string, adminToken: string) {
+  return baseHtml('Admin Dashboard – BazaarPK', `
     ${navHtml()}
     <div class="min-h-screen bg-gray-50">
-      <!-- Loading Spinner (shown while checking auth) -->
-      <div id="adminLoading" class="flex items-center justify-center min-h-screen">
+      <!-- NO loading spinner needed — server already verified -->  
+      <div id="adminLoading" style="display:none">
         <div class="text-center">
           <div class="w-10 h-10 border-4 border-green-600 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
           <p class="text-sm text-gray-500">Checking admin access...</p>
@@ -1911,8 +1940,8 @@ app.get('/admin', (c) => {
         </div>
       </div>
 
-      <!-- Admin Dashboard Content -->
-      <div id="adminContent" style="display:none">
+      <!-- Admin Dashboard Content — visible immediately, server already verified -->
+      <div id="adminContent" style="display:block">
         <!-- Top Bar -->
         <div class="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between sticky top-16 z-40">
           <div class="flex items-center gap-3">
@@ -1921,7 +1950,7 @@ app.get('/admin', (c) => {
             </div>
             <div>
               <h1 class="font-bold text-gray-900 text-sm">BazaarPK Admin</h1>
-              <p class="text-xs text-gray-500" id="adminWelcome"></p>
+              <p class="text-xs text-gray-500" id="adminWelcome">Logged in as ${adminName}</p>
             </div>
           </div>
           <div class="flex items-center gap-2">
@@ -2104,54 +2133,11 @@ app.get('/admin', (c) => {
     </div>
 
     <script>
-    const token = localStorage.getItem('bazaarpk_token');
+    // Token injected by server — no localStorage lookup needed
+    const token = '${adminToken}';
     let rejectListingId = null;
 
-    function showGate(msg) {
-      document.getElementById('adminLoading').style.display = 'none';
-      document.getElementById('adminContent').style.display = 'none';
-      const gate = document.getElementById('adminAuthGate');
-      gate.style.display = 'flex';
-      if (msg) gate.querySelector('p').textContent = msg || 'You must be signed in as an administrator.';
-    }
-    function showAdmin(name) {
-      document.getElementById('adminLoading').style.display = 'none';
-      document.getElementById('adminAuthGate').style.display = 'none';
-      document.getElementById('adminContent').style.display = 'block';
-      document.getElementById('adminWelcome').textContent = 'Logged in as ' + (name || 'Admin');
-    }
-
-    // Always verify from server — never trust localStorage for admin check
-    async function checkAdminAuth() {
-      if (!token) {
-        // Redirect straight to admin login (clears stale sessions automatically)
-        window.location.href = '/admin/login';
-        return;
-      }
-      try {
-        // 8 second timeout
-        const controller = new AbortController();
-        setTimeout(() => controller.abort(), 8000);
-        const res = await fetch('/api/admin/verify', {
-          headers: { 'Authorization': 'Bearer ' + token },
-          signal: controller.signal
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          // Bad/expired session — redirect to admin login which clears everything
-          window.location.href = '/admin/login';
-          return;
-        }
-        // Update localStorage with fresh data
-        localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
-        showAdmin(data.user.name);
-        loadOverview();
-        switchTab('overview');
-      } catch(e) {
-        // Any error — redirect to admin login
-        window.location.href = '/admin/login';
-      }
-    }
+    function authHeaders() { return { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }; }
 
     function switchTab(tab) {
       document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
@@ -2168,8 +2154,6 @@ app.get('/admin', (c) => {
       else if (tab === 'users') loadUsers();
       else if (tab === 'settings') loadSettings();
     }
-
-    function authHeaders() { return { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }; }
 
     function formatPrice(p) {
       if (p >= 10000000) return 'Rs ' + (p/10000000).toFixed(1) + ' Cr';
@@ -2498,6 +2482,8 @@ app.get('/admin', (c) => {
       fetch('/api/auth/logout', { method: 'POST', headers: authHeaders() });
       localStorage.clear();
       sessionStorage.clear();
+      // Clear admin cookie
+      document.cookie = 'admin_token=; path=/; max-age=0';
       window.location.href = '/admin/login';
     }
 
@@ -2505,10 +2491,12 @@ app.get('/admin', (c) => {
     document.getElementById('rejectModal').addEventListener('click', e => { if(e.target===e.currentTarget) closeRejectModal(); });
     document.getElementById('editModal').addEventListener('click', e => { if(e.target===e.currentTarget) closeEditModal(); });
 
-    checkAdminAuth();
+    // Server already verified — load dashboard immediately, no auth check needed
+    loadOverview();
+    switchTab('overview');
     </script>
-  `))
-})
+  `)
+}
 
 // ─── 404 HANDLER ─────────────────────────────────────────────────────────────
 app.notFound((c) => {
