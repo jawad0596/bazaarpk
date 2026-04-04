@@ -19,11 +19,11 @@ app.use('*', async (c, next) => {
   c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   c.header('Content-Security-Policy',
     "default-src 'self'; " +
-    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; " +
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://static.cloudflareinsights.com; " +
     "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://fonts.googleapis.com https://cdn.jsdelivr.net; " +
     "font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net; " +
     "img-src 'self' data: https:; " +
-    "connect-src 'self'; " +
+    "connect-src 'self' https://cloudflareinsights.com; " +
     "frame-ancestors 'none'"
   )
 })
@@ -2937,7 +2937,7 @@ app.get('/api/admin/login-audit', async (c) => {
 
 // ─── ADMIN LOGIN PAGE (clears all sessions, fresh login) ─────────────────────
 app.get('/admin/login', (c) => {
-  return c.html(baseHtml('Admin Login – BazaarPK', `
+  return c.html(baseHtml('Admin Login', `
     <div class="min-h-screen bg-gray-900 flex items-center justify-center px-4">
       <div class="w-full max-w-sm">
         <div class="text-center mb-8">
@@ -3228,7 +3228,7 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
         </div>`
       }).join('')
 
-  return baseHtml('Admin Dashboard – BazaarPK', `
+  return baseHtml('Admin Dashboard', `
     ${navHtml()}
     <div class="min-h-screen bg-gray-50">
       <!-- NO loading spinner needed — server already verified -->  
