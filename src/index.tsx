@@ -450,31 +450,194 @@ app.get('/api/messages', async (c) => {
 
 const navHtml = (activePage = '') => `
 <!-- Top utility bar -->
-<div style="background:linear-gradient(90deg,#0d1b5e 0%,#162270 50%,#0d1b5e 100%);" class="text-white text-xs py-1.5 px-4 border-b border-white/10">
+<div style="background:linear-gradient(90deg,#0d1b5e 0%,#162270 50%,#0d1b5e 100%);position:relative;z-index:100;" class="text-white text-xs py-1.5 px-4 border-b border-white/10">
   <div class="max-w-7xl mx-auto flex justify-between items-center">
     <span class="flex items-center gap-2">
-      <span class="hidden sm:flex items-center gap-1.5 text-white/80">
-        <span class="inline-block w-4 h-3 rounded-sm overflow-hidden align-middle" style="background:#01411C;border:1px solid rgba(255,255,255,0.3)">
-          <span style="display:block;width:50%;height:100%;background:#ffffff;"></span>
-        </span>
-        🇵🇰
-      </span>
+      <span class="hidden sm:flex items-center gap-1.5 text-white/80">🇵🇰</span>
       <span class="text-orange-300 font-semibold">Pakistan's #1 Trusted Marketplace</span>
       <span class="hidden sm:inline text-white/50">–</span>
       <span class="hidden sm:inline text-white/70">Buy &amp; Sell Safely</span>
     </span>
-    <div class="flex items-center gap-3 sm:gap-4">
-      <a href="/about" class="hidden sm:inline hover:text-orange-300 transition-colors text-white/80">Help</a>
+    <div class="flex items-center gap-1 sm:gap-3">
+
+      <!-- HELP DROPDOWN -->
+      <div class="relative hidden sm:block" id="helpDropdownWrap">
+        <button onclick="toggleHelp()" class="flex items-center gap-1 text-white/80 hover:text-orange-300 transition-colors px-2 py-1 rounded hover:bg-white/10">
+          <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          Help
+          <svg class="w-2.5 h-2.5 transition-transform" id="helpChevron" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <!-- Help panel -->
+        <div id="helpPanel" style="display:none;position:absolute;top:calc(100% + 8px);right:0;width:260px;background:white;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,0.18);border:1px solid #e5e7eb;z-index:999;overflow:hidden;">
+          <div style="background:linear-gradient(135deg,#0d1b5e,#1e3a8a);padding:12px 16px;">
+            <div style="color:white;font-weight:700;font-size:13px;">How can we help?</div>
+            <div style="color:rgba(255,255,255,0.7);font-size:11px;margin-top:2px;">BazaarPK Support Center</div>
+          </div>
+          <div style="padding:8px;">
+            <a href="/about" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;text-decoration:none;color:#374151;font-size:12px;font-weight:500;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="width:28px;height:28px;background:#dcfce7;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;">ℹ️</span>
+              <div><div style="font-weight:600;color:#111827;">About BazaarPK</div><div style="color:#6b7280;font-size:11px;">Who we are &amp; our mission</div></div>
+            </a>
+            <a href="/safety" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;text-decoration:none;color:#374151;font-size:12px;font-weight:500;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="width:28px;height:28px;background:#dcfce7;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;">🛡️</span>
+              <div><div style="font-weight:600;color:#111827;">Safety Tips</div><div style="color:#6b7280;font-size:11px;">Stay safe while buying &amp; selling</div></div>
+            </a>
+            <a href="/terms" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;text-decoration:none;color:#374151;font-size:12px;font-weight:500;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="width:28px;height:28px;background:#dcfce7;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;">📄</span>
+              <div><div style="font-weight:600;color:#111827;">Terms of Service</div><div style="color:#6b7280;font-size:11px;">Rules &amp; usage policies</div></div>
+            </a>
+            <a href="/privacy" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;text-decoration:none;color:#374151;font-size:12px;font-weight:500;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="width:28px;height:28px;background:#dcfce7;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;">🔒</span>
+              <div><div style="font-weight:600;color:#111827;">Privacy Policy</div><div style="color:#6b7280;font-size:11px;">How we protect your data</div></div>
+            </a>
+            <div style="border-top:1px solid #f3f4f6;margin:6px 0;"></div>
+            <a href="mailto:support@bazaarpk.com" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;text-decoration:none;color:#374151;font-size:12px;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="width:28px;height:28px;background:#fef9c3;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;">✉️</span>
+              <div><div style="font-weight:600;color:#111827;">Contact Support</div><div style="color:#6b7280;font-size:11px;">support@bazaarpk.com</div></div>
+            </a>
+          </div>
+        </div>
+      </div>
+
       <span class="hidden sm:inline text-white/30">|</span>
-      <span class="text-white/70">🌐 English</span>
+
+      <!-- LANGUAGE DROPDOWN -->
+      <div class="relative" id="langDropdownWrap">
+        <button onclick="toggleLang()" class="flex items-center gap-1 text-white/80 hover:text-orange-300 transition-colors px-2 py-1 rounded hover:bg-white/10">
+          <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"/></svg>
+          <span id="currentLangLabel">🌐 English</span>
+          <svg class="w-2.5 h-2.5 transition-transform" id="langChevron" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <!-- Language panel -->
+        <div id="langPanel" style="display:none;position:absolute;top:calc(100% + 8px);right:0;width:230px;background:white;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,0.18);border:1px solid #e5e7eb;z-index:999;overflow:hidden;">
+          <!-- Pakistan languages -->
+          <div style="padding:8px 12px 4px;font-size:10px;font-weight:700;color:#9ca3af;text-transform:uppercase;letter-spacing:1px;">🇵🇰 Pakistan Languages</div>
+          <div style="padding:0 8px 4px;">
+            <button onclick="setLang('ur','اردو','🇵🇰')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:none;cursor:pointer;font-size:12px;text-align:left;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🇵🇰</span><span style="font-weight:600;color:#111827;">اردو <span style="font-weight:400;color:#6b7280;">(Urdu)</span></span></span>
+              <span style="font-size:10px;color:#9ca3af;">قومی زبان</span>
+            </button>
+            <button onclick="setLang('pa','ਪੰਜਾਬੀ','🌿')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:none;cursor:pointer;font-size:12px;text-align:left;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🌿</span><span style="font-weight:600;color:#111827;">پنجابی <span style="font-weight:400;color:#6b7280;">(Punjabi)</span></span></span>
+              <span style="font-size:10px;color:#9ca3af;">Punjab</span>
+            </button>
+            <button onclick="setLang('sd','سنڌي','🌊')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:none;cursor:pointer;font-size:12px;text-align:left;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🌊</span><span style="font-weight:600;color:#111827;">سنڌي <span style="font-weight:400;color:#6b7280;">(Sindhi)</span></span></span>
+              <span style="font-size:10px;color:#9ca3af;">Sindh</span>
+            </button>
+            <button onclick="setLang('ps','پښتو','🏔️')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:none;cursor:pointer;font-size:12px;text-align:left;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🏔️</span><span style="font-weight:600;color:#111827;">پښتو <span style="font-weight:400;color:#6b7280;">(Pashto)</span></span></span>
+              <span style="font-size:10px;color:#9ca3af;">KPK / FATA</span>
+            </button>
+            <button onclick="setLang('bal','بلوچی','🏜️')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:none;cursor:pointer;font-size:12px;text-align:left;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🏜️</span><span style="font-weight:600;color:#111827;">بلوچی <span style="font-weight:400;color:#6b7280;">(Balochi)</span></span></span>
+              <span style="font-size:10px;color:#9ca3af;">Balochistan</span>
+            </button>
+          </div>
+          <!-- Divider -->
+          <div style="border-top:1px solid #f3f4f6;margin:2px 0;"></div>
+          <!-- International -->
+          <div style="padding:6px 12px 4px;font-size:10px;font-weight:700;color:#9ca3af;text-transform:uppercase;letter-spacing:1px;">🌍 International</div>
+          <div style="padding:0 8px 8px;">
+            <button onclick="setLang('en','English','🌐')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:#f0fdf4;cursor:pointer;font-size:12px;text-align:left;">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🇬🇧</span><span style="font-weight:700;color:#15803d;">English</span></span>
+              <span style="font-size:10px;background:#dcfce7;color:#15803d;padding:2px 6px;border-radius:4px;font-weight:600;">Active</span>
+            </button>
+            <button onclick="setLang('ar','عربي','🌙')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:none;cursor:pointer;font-size:12px;text-align:left;" onmouseover="this.style.background='#f9fafb'" onmouseout="this.style.background='none'">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🇸🇦</span><span style="font-weight:600;color:#111827;">عربي <span style="font-weight:400;color:#6b7280;">(Arabic)</span></span></span>
+              <span style="font-size:10px;color:#9ca3af;">Middle East</span>
+            </button>
+            <button onclick="setLang('zh','中文','🐉')" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;border:none;background:none;cursor:pointer;font-size:12px;text-align:left;" onmouseover="this.style.background='#f9fafb'" onmouseout="this.style.background='none'">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="font-size:15px;">🇨🇳</span><span style="font-weight:600;color:#111827;">中文 <span style="font-weight:400;color:#6b7280;">(Chinese)</span></span></span>
+              <span style="font-size:10px;color:#9ca3af;">CPEC Partner</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <span class="hidden sm:inline text-white/30">|</span>
-      <button id="topSignInBtn" class="hover:text-orange-300 transition-colors flex items-center gap-1 text-white/80">
+
+      <!-- SIGN IN BUTTON -->
+      <button id="topSignInBtn" class="flex items-center gap-1.5 text-white/90 hover:text-orange-300 transition-colors px-2 py-1 rounded hover:bg-white/10">
         <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-8 8a8 8 0 1116 0H2z"/></svg>
         <span id="topSignInLabel">Sign In</span>
       </button>
+
     </div>
   </div>
 </div>
+
+<!-- Dropdown JS (outside nav so it's always available) -->
+<script>
+(function(){
+  // ── Help dropdown ──
+  window.toggleHelp = function() {
+    var p = document.getElementById('helpPanel');
+    var lp = document.getElementById('langPanel');
+    var c = document.getElementById('helpChevron');
+    if (!p) return;
+    var open = p.style.display === 'block';
+    p.style.display = open ? 'none' : 'block';
+    if (c) c.style.transform = open ? '' : 'rotate(180deg)';
+    if (lp) lp.style.display = 'none';
+  };
+
+  // ── Language dropdown ──
+  window.toggleLang = function() {
+    var p = document.getElementById('langPanel');
+    var hp = document.getElementById('helpPanel');
+    var c = document.getElementById('langChevron');
+    if (!p) return;
+    var open = p.style.display === 'block';
+    p.style.display = open ? 'none' : 'block';
+    if (c) c.style.transform = open ? '' : 'rotate(180deg)';
+    if (hp) hp.style.display = 'none';
+  };
+
+  window.setLang = function(code, label, flag) {
+    var el = document.getElementById('currentLangLabel');
+    if (el) el.textContent = flag + ' ' + label;
+    var p = document.getElementById('langPanel');
+    var c = document.getElementById('langChevron');
+    if (p) p.style.display = 'none';
+    if (c) c.style.transform = '';
+    localStorage.setItem('bazaarpk_lang', JSON.stringify({code:code, label:label, flag:flag}));
+    // Show brief toast
+    var t = document.createElement('div');
+    t.textContent = 'Language set to ' + label;
+    t.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#15803d;color:white;padding:10px 18px;border-radius:10px;font-size:13px;font-weight:600;z-index:9999;box-shadow:0 4px 16px rgba(0,0,0,0.2);transition:opacity 0.4s';
+    document.body.appendChild(t);
+    setTimeout(function(){ t.style.opacity='0'; setTimeout(function(){ t.remove(); }, 400); }, 2000);
+  };
+
+  // Close dropdowns when clicking outside
+  document.addEventListener('click', function(e) {
+    var hw = document.getElementById('helpDropdownWrap');
+    var lw = document.getElementById('langDropdownWrap');
+    if (hw && !hw.contains(e.target)) {
+      var hp = document.getElementById('helpPanel');
+      var hc = document.getElementById('helpChevron');
+      if (hp) hp.style.display = 'none';
+      if (hc) hc.style.transform = '';
+    }
+    if (lw && !lw.contains(e.target)) {
+      var lp = document.getElementById('langPanel');
+      var lc = document.getElementById('langChevron');
+      if (lp) lp.style.display = 'none';
+      if (lc) lc.style.transform = '';
+    }
+  });
+
+  // Restore saved language
+  try {
+    var saved = JSON.parse(localStorage.getItem('bazaarpk_lang') || 'null');
+    if (saved) {
+      var el = document.getElementById('currentLangLabel');
+      if (el) el.textContent = saved.flag + ' ' + saved.label;
+    }
+  } catch(e){}
+})();
+</script>
 <!-- Main nav -->
 <nav class="bg-white shadow-md sticky top-0 z-50" style="border-bottom:2px solid #16a34a;">
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
