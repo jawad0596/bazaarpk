@@ -8,6 +8,26 @@ type Bindings = {
 
 const app = new Hono<{ Bindings: Bindings }>()
 
+// ─── SECURITY HEADERS (applied to every response) ───────────────────────────
+app.use('*', async (c, next) => {
+  await next()
+  c.header('X-Content-Type-Options', 'nosniff')
+  c.header('X-Frame-Options', 'DENY')
+  c.header('X-XSS-Protection', '1; mode=block')
+  c.header('Referrer-Policy', 'strict-origin-when-cross-origin')
+  c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+  c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  c.header('Content-Security-Policy',
+    "default-src 'self'; " +
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; " +
+    "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://fonts.googleapis.com https://cdn.jsdelivr.net; " +
+    "font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net; " +
+    "img-src 'self' data: https:; " +
+    "connect-src 'self'; " +
+    "frame-ancestors 'none'"
+  )
+})
+
 // CORS
 app.use('/api/*', cors({
   origin: ['https://bazaarpk.com', 'https://www.bazaarpk.com', 'https://bazaarpk.pages.dev'],
@@ -31,6 +51,80 @@ const CITIES = [
 
 function parsePhotos(raw: string | null): string[] {
   try { return JSON.parse(raw || '[]') } catch { return [] }
+}
+
+// ─── SECURITY HELPERS ────────────────────────────────────────────────────────
+
+// SHA-256 password hashing using Web Crypto API (available in Cloudflare Workers)
+async function hashPassword(password: string): Promise<string> {
+  const salt = 'bazaarpk$2026$sec'
+  const data = new TextEncoder().encode(password + salt)
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data)
+  const hashArray = Array.from(new Uint8Array(hashBuffer))
+  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// Sanitize string: trim + strip HTML tags + enforce max length
+function sanitize(val: any, maxLen = 500): string {
+  if (typeof val !== 'string') return ''
+  return val.trim().replace(/<[^>]*>/g, '').substring(0, maxLen)
+}
+
+// Validate that a URL is a safe https:// image URL
+function isValidImageUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'https:') return false
+    if (!/\.(jpg|jpeg|png|webp|gif|avif)(\?.*)?$/i.test(u.pathname)) {
+      // Also allow known image CDNs without extension check
+      const allowed = ['imgur.com','i.imgur.com','cloudinary.com','res.cloudinary.com',
+        'images.unsplash.com','drive.google.com','postimages.org','i.postimg.cc',
+        'ibb.co','i.ibb.co','imgbb.com','i.imgbb.com','flickr.com','staticflickr.com']
+      if (!allowed.some(d => u.hostname === d || u.hostname.endsWith('.' + d))) return false
+    }
+    return true
+  } catch { return false }
+}
+
+// In-memory login attempt tracker (resets on worker restart — sufficient for edge)
+const loginAttempts = new Map<string, { count: number; blockedUntil: number }>()
+
+function getClientIp(c: any): string {
+  return c.req.header('CF-Connecting-IP') ||
+         c.req.header('X-Real-IP') ||
+         c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
+         'unknown'
+}
+
+function checkRateLimit(ip: string): { blocked: boolean; remaining: number } {
+  const now = Date.now()
+  const MAX_ATTEMPTS = 5
+  const BLOCK_DURATION = 15 * 60 * 1000 // 15 minutes
+  const entry = loginAttempts.get(ip)
+  if (entry && entry.blockedUntil > now) {
+    return { blocked: true, remaining: 0 }
+  }
+  if (entry && entry.blockedUntil <= now) {
+    loginAttempts.delete(ip) // Reset after block expired
+  }
+  const current = loginAttempts.get(ip)
+  return { blocked: false, remaining: MAX_ATTEMPTS - (current?.count || 0) }
+}
+
+function recordFailedLogin(ip: string): void {
+  const now = Date.now()
+  const MAX_ATTEMPTS = 5
+  const BLOCK_DURATION = 15 * 60 * 1000
+  const entry = loginAttempts.get(ip) || { count: 0, blockedUntil: 0 }
+  entry.count += 1
+  if (entry.count >= MAX_ATTEMPTS) {
+    entry.blockedUntil = now + BLOCK_DURATION
+  }
+  loginAttempts.set(ip, entry)
+}
+
+function clearLoginAttempts(ip: string): void {
+  loginAttempts.delete(ip)
 }
 
 // ─── API: LISTINGS ───────────────────────────────────────────────────────────
@@ -193,13 +287,33 @@ app.post('/api/listings', async (c) => {
     const { title, description, price, price_negotiable, category, sub_category,
             condition, city, area, photos, user_id } = body
 
-    if (!title || !price || !category || !city || !user_id) {
+    // ── Input sanitization ──
+    const safeTitle = sanitize(title, 150)
+    const safeDesc  = sanitize(description, 2000)
+    const safeArea  = sanitize(area, 100)
+    const safePrice = Math.max(0, Math.min(999999999, parseInt(price) || 0))
+
+    if (!safeTitle || !safePrice || !category || !city || !user_id) {
       return c.json({ error: 'Missing required fields' }, 400)
+    }
+    if (!CATEGORIES.includes(category)) {
+      return c.json({ error: 'Invalid category' }, 400)
+    }
+    if (!CITIES.includes(city)) {
+      return c.json({ error: 'Invalid city' }, 400)
     }
 
     // ENFORCE: Photos are required — ads without photos are not accepted
     if (!photos || photos.length === 0) {
       return c.json({ error: 'At least one photo is required. Ads without photos will not be posted.' }, 400)
+    }
+
+    // ── Validate photo URLs — must be https:// image links ──
+    const validPhotos = (Array.isArray(photos) ? photos : []).filter((u: any) =>
+      typeof u === 'string' && isValidImageUrl(u)
+    ).slice(0, 10) // max 10 photos
+    if (validPhotos.length === 0) {
+      return c.json({ error: 'Please provide at least one valid https:// image URL.' }, 400)
     }
 
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
@@ -209,9 +323,9 @@ app.post('/api/listings', async (c) => {
                             sub_category, condition, city, area, photos, expires_at, photo_status, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
-      user_id, title, description || '', price, price_negotiable ? 1 : 0,
-      category, sub_category || null, condition || 'used', city, area || '',
-      JSON.stringify(photos), expiresAt,
+      user_id, safeTitle, safeDesc, safePrice, price_negotiable ? 1 : 0,
+      category, sub_category || null, condition || 'used', city, safeArea,
+      JSON.stringify(validPhotos), expiresAt,
       'pending_review',
       'pending'
     ).run()
@@ -229,24 +343,39 @@ app.post('/api/listings', async (c) => {
 app.post('/api/auth/register', async (c) => {
   try {
     const { DB } = c.env
-    const { name, email, phone, password, city } = await c.req.json()
-    if (!name || !email || !password) return c.json({ error: 'Missing required fields' }, 400)
+    const body = await c.req.json()
+
+    // ── Input validation & sanitization ──
+    const name     = sanitize(body.name, 100)
+    const email    = sanitize(body.email, 254).toLowerCase()
+    const phone    = sanitize(body.phone, 20)
+    const password = typeof body.password === 'string' ? body.password : ''
+    const city     = sanitize(body.city, 60)
+
+    if (!name || !email || !password)
+      return c.json({ error: 'Missing required fields' }, 400)
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      return c.json({ error: 'Invalid email address' }, 400)
+    if (password.length < 8)
+      return c.json({ error: 'Password must be at least 8 characters' }, 400)
+    if (password.length > 128)
+      return c.json({ error: 'Password too long' }, 400)
 
     const existing = await DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(email).first()
     if (existing) return c.json({ error: 'Email already registered' }, 409)
 
-    // Simple hash (in production use proper bcrypt via external API)
-    const hash = btoa(password + 'bazaarpk_salt_2026')
+    // ── SHA-256 password hash ──
+    const hash = await hashPassword(password)
     const nameParts = name.trim().split(' ')
     const firstName = nameParts[0]
-    const lastName = nameParts.slice(1).join(' ') || '.'
+    const lastName  = nameParts.slice(1).join(' ') || '.'
 
     const result = await DB.prepare(`
       INSERT INTO users (first_name, last_name, email, phone, password_hash, city) VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(firstName, lastName, email, phone || '', hash, city || '').run()
+    `).bind(firstName, lastName, email, phone, hash, city).run()
 
     const userId = result.meta.last_row_id
-    const token = crypto.randomUUID()
+    const token  = crypto.randomUUID()
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
     await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at) VALUES (?, ?, ?)`)
@@ -255,24 +384,42 @@ app.post('/api/auth/register', async (c) => {
     return c.json({ token, user: { id: userId, name, email, city } }, 201)
   } catch (e: any) {
     console.error('POST /api/auth/register error:', e)
-    return c.json({ error: 'Registration failed', detail: e?.message }, 500)
+    return c.json({ error: 'Registration failed' }, 500)
   }
 })
 
 app.post('/api/auth/login', async (c) => {
   try {
     const { DB } = c.env
-    const { email, password } = await c.req.json()
-    if (!email || !password) return c.json({ error: 'Missing credentials' }, 400)
+    const ip   = getClientIp(c)
+    const body = await c.req.json()
 
-    const hash = btoa(password + 'bazaarpk_salt_2026')
+    // ── Rate limiting: block after 5 failed attempts for 15 min ──
+    const rl = checkRateLimit(ip)
+    if (rl.blocked) {
+      return c.json({ error: 'Too many failed login attempts. Please wait 15 minutes and try again.' }, 429)
+    }
+
+    // ── Input sanitization ──
+    const email    = sanitize(body.email, 254).toLowerCase()
+    const password = typeof body.password === 'string' ? body.password : ''
+    if (!email || !password) return c.json({ error: 'Missing credentials' }, 400)
+    if (password.length > 128) return c.json({ error: 'Invalid credentials' }, 401)
+
+    const hash = await hashPassword(password)
     const user = await DB.prepare(`
       SELECT id, (first_name || ' ' || last_name) as name, email, city, avatar_url as avatar, cnic_verified, is_admin
       FROM users WHERE email = ? AND password_hash = ?
     `).bind(email, hash).first<any>()
 
-    if (!user) return c.json({ error: 'Invalid email or password' }, 401)
+    if (!user) {
+      recordFailedLogin(ip)
+      // Generic message — never reveal whether email exists
+      return c.json({ error: 'Invalid email or password' }, 401)
+    }
 
+    // ── Success: clear failed attempts, issue token ──
+    clearLoginAttempts(ip)
     const token = crypto.randomUUID()
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
@@ -282,7 +429,7 @@ app.post('/api/auth/login', async (c) => {
     return c.json({ token, user })
   } catch (e: any) {
     console.error('POST /api/auth/login error:', e)
-    return c.json({ error: 'Login failed', detail: e?.message }, 500)
+    return c.json({ error: 'Login failed' }, 500)
   }
 })
 
@@ -2274,7 +2421,9 @@ app.get('/api/admin/verify', async (c) => {
   try {
     const { DB } = c.env
     const auth = c.req.header('Authorization')
-    const token = auth?.replace('Bearer ', '').trim()
+    // Sanitize token: only allow UUID format (36 chars, hex + dashes)
+    const raw = auth?.replace('Bearer ', '').trim() || ''
+    const token = /^[0-9a-f-]{36}$/.test(raw) ? raw : null
     if (!token) return c.json({ ok: false, error: 'No token provided' }, 401)
 
     const row = await DB.prepare(`
@@ -2536,12 +2685,12 @@ app.post('/api/admin/change-password', async (c) => {
     const user = await DB.prepare(`SELECT password_hash FROM users WHERE id=?`).bind(admin.userId).first() as any
     if (!user) return c.json({ error: 'User not found' }, 404)
     // Compare current password (base64 encoded with salt as per existing auth)
-    const expectedHash = btoa(current_password + 'bazaarpk_salt_2026')
+    const expectedHash = await hashPassword(current_password)
     if (user.password_hash !== expectedHash) return c.json({ error: 'Current password is incorrect' }, 400)
     // Check new password strength
     if (!/[A-Z]/.test(new_password)) return c.json({ error: 'New password must contain at least one uppercase letter' }, 400)
     if (!/[0-9]/.test(new_password)) return c.json({ error: 'New password must contain at least one number' }, 400)
-    const newHash = btoa(new_password + 'bazaarpk_salt_2026')
+    const newHash = await hashPassword(new_password)
     await DB.prepare(`UPDATE users SET password_hash=? WHERE id=?`).bind(newHash, admin.userId).run()
     // Revoke all sessions for security
     await DB.prepare(`DELETE FROM sessions WHERE user_id=?`).bind(admin.userId).run()
@@ -2613,7 +2762,22 @@ app.get('/admin/login', (c) => {
     localStorage.clear();
     sessionStorage.clear();
 
+    // Client-side failed attempt tracker
+    var _failCount = 0;
+    var _blockedUntil = 0;
+
+    function showErr(msg) {
+      var d = document.getElementById('errorMsg');
+      if (d) { d.textContent = msg; d.classList.remove('hidden'); }
+    }
+
     async function doAdminLogin() {
+      var now = Date.now();
+      if (_blockedUntil > now) {
+        var secs = Math.ceil((_blockedUntil - now) / 1000);
+        showErr('Too many failed attempts. Please wait ' + secs + ' seconds.');
+        return;
+      }
       const btn = document.getElementById('submitBtn');
       const errDiv = document.getElementById('errorMsg');
       const email = document.getElementById('email').value.trim();
@@ -2629,13 +2793,23 @@ app.get('/admin/login', (c) => {
           body: JSON.stringify({ email, password })
         });
         const data = await res.json();
-        if (!res.ok) { showErr(data.error || 'Login failed. Check your email/password.'); btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return; }
-        if (!data.user || !data.user.is_admin) { showErr('This account does not have admin access.'); btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return; }
+        if (!res.ok) {
+          _failCount++;
+          if (_failCount >= 5) { _blockedUntil = Date.now() + 15 * 60 * 1000; _failCount = 0; }
+          showErr(data.error || 'Login failed. Check your email/password.');
+          btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return;
+        }
+        if (!data.user || !data.user.is_admin) {
+          _failCount++;
+          showErr('This account does not have admin access.');
+          btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return;
+        }
+        _failCount = 0;
         // Save fresh session in both localStorage AND cookie
         localStorage.setItem('bazaarpk_token', data.token);
         localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
         // Set cookie so server can verify without JS fetch
-        document.cookie = 'admin_token=' + data.token + '; path=/; max-age=604800; SameSite=Lax';
+        document.cookie = 'admin_token=' + data.token + '; path=/; max-age=604800; SameSite=Strict; Secure';
         // Go to admin dashboard
         window.location.href = '/admin';
       } catch(e) {
@@ -2643,13 +2817,8 @@ app.get('/admin/login', (c) => {
         btn.disabled=false; btn.textContent='Sign In to Admin Panel';
       }
     }
-    function showErr(msg) {
-      const e = document.getElementById('errorMsg');
-      e.textContent = msg;
-      e.classList.remove('hidden');
-    }
     // Allow Enter key
-    document.addEventListener('keydown', e => { if(e.key==='Enter') doAdminLogin(); });
+    document.addEventListener('keydown', function(e) { if(e.key==='Enter') doAdminLogin(); });
     </script>
   `))
 })
