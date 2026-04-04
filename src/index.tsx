@@ -477,7 +477,7 @@ const navHtml = (activePage = '') => `
           </div>
         </div>
         <div class="leading-tight">
-          <div class="text-lg font-extrabold tracking-tight"><span class="text-[#1a237e]">Bazaar</span><span class="text-orange-500">PK</span><span class="text-[#1a237e] font-medium text-base">Mart</span><span class="text-gray-400 font-normal text-sm">.com</span></div>
+          <div class="text-lg font-extrabold tracking-tight"><span class="text-[#1a237e]">Bazaar</span><span class="text-orange-500">PK</span><span class="text-gray-400 font-normal text-sm">.com</span></div>
           <div class="text-[10px] text-gray-400 font-medium tracking-wide -mt-0.5">Buy • Sell • Trade</div>
         </div>
       </a>
@@ -554,7 +554,7 @@ const footerHtml = `
             <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6" stroke="white" stroke-width="2"/><path d="M16 10a4 4 0 01-8 0" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
           </div>
           <div class="leading-tight">
-            <div class="text-lg font-extrabold tracking-tight text-white">Bazaar<span class="text-orange-400">PK</span><span class="font-medium text-base">Mart</span><span class="text-gray-500 font-normal text-sm">.com</span></div>
+            <div class="text-lg font-extrabold tracking-tight text-white">Bazaar<span class="text-orange-400">PK</span><span class="text-gray-500 font-normal text-sm">.com</span></div>
             <div class="text-[10px] text-gray-400 font-medium tracking-wide">Buy • Sell • Trade</div>
           </div>
         </div>
@@ -587,7 +587,7 @@ const footerHtml = `
       </div>
     </div>
     <div class="border-t border-gray-800 pt-6 flex flex-col sm:flex-row justify-between items-center gap-2">
-      <p class="text-xs">© 2025 BazaarPKMart.com. All rights reserved. Made with ❤️ in Pakistan</p>
+      <p class="text-xs">© 2025 BazaarPK.com. All rights reserved. Made with ❤️ in Pakistan</p>
       <div class="flex gap-4 text-xs">
         <a href="/privacy" class="hover:text-green-400">Privacy Policy</a>
         <a href="/terms" class="hover:text-green-400">Terms of Service</a>
@@ -668,7 +668,7 @@ app.get('/', async (c) => {
   return c.html(baseHtml('Home – Buy & Sell in Pakistan', `
     ${navHtml()}
 
-    <!-- Hero Section - BazaarPKMart Style -->
+    <!-- Hero Section -->
     <section style="background: linear-gradient(135deg, #1a237e 0%, #283593 20%, #4527a0 40%, #6a1b9a 60%, #c62828 85%, #e64a19 100%);" class="text-white relative overflow-hidden">
       <!-- Decorative glow -->
       <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(ellipse at 80% 50%, rgba(255,100,30,0.35) 0%, transparent 60%);"></div>
@@ -1300,7 +1300,7 @@ app.get('/register', (c) => {
             </div>
             <div class="flex items-start gap-2">
               <input type="checkbox" id="terms" required class="mt-1 accent-green-600">
-              <label for="terms" class="text-xs text-gray-600">I agree to BazaarPK's <a href="#" class="text-green-600 hover:underline">Terms of Service</a> and <a href="#" class="text-green-600 hover:underline">Privacy Policy</a></label>
+              <label for="terms" class="text-xs text-gray-600">I agree to BazaarPK's <a href="/terms" class="text-green-600 hover:underline">Terms of Service</a> and <a href="/privacy" class="text-green-600 hover:underline">Privacy Policy</a></label>
             </div>
             <button type="submit" id="submitBtn" class="w-full bg-green-600 text-white font-bold py-3 rounded-xl hover:bg-green-700 transition-colors">Create Account</button>
           </form>
@@ -2896,7 +2896,7 @@ app.get('/privacy', (c) => {
         <div class="space-y-7 text-gray-700 text-sm leading-relaxed">
           <section>
             <h2 class="text-lg font-bold text-gray-900 mb-2">1. Information We Collect</h2>
-            <p>When you register or use BazaarPKMart.com, we collect the following information:</p>
+            <p>When you register or use BazaarPK.com, we collect the following information:</p>
             <ul class="list-disc list-inside mt-2 space-y-1 text-gray-600">
               <li>Full name, email address, phone number, and city</li>
               <li>Listings you post including photos, descriptions, and pricing</li>
@@ -2969,7 +2969,7 @@ app.get('/terms', (c) => {
         <div class="space-y-7 text-gray-700 text-sm leading-relaxed">
           <section>
             <h2 class="text-lg font-bold text-gray-900 mb-2">1. Acceptance of Terms</h2>
-            <p>By accessing or using BazaarPKMart.com, you agree to be bound by these Terms of Service. If you do not agree, please do not use the platform.</p>
+            <p>By accessing or using BazaarPK.com, you agree to be bound by these Terms of Service. If you do not agree, please do not use the platform.</p>
           </section>
 
           <section>
@@ -3004,7 +3004,7 @@ app.get('/terms', (c) => {
 
           <section>
             <h2 class="text-lg font-bold text-gray-900 mb-2">5. Transactions</h2>
-            <p>BazaarPKMart.com is a listing platform only. We are not party to any transaction between buyers and sellers. We strongly recommend using our escrow service for added protection. We are not liable for losses arising from private transactions.</p>
+            <p>BazaarPK.com is a listing platform only. We are not party to any transaction between buyers and sellers. We strongly recommend using our escrow service for added protection. We are not liable for losses arising from private transactions.</p>
           </section>
 
           <section>
@@ -3014,7 +3014,7 @@ app.get('/terms', (c) => {
 
           <section>
             <h2 class="text-lg font-bold text-gray-900 mb-2">7. Limitation of Liability</h2>
-            <p>BazaarPKMart.com provides the platform "as is". We are not responsible for the accuracy of listings, conduct of users, or outcomes of transactions. Use at your own risk.</p>
+            <p>BazaarPK.com provides the platform "as is". We are not responsible for the accuracy of listings, conduct of users, or outcomes of transactions. Use at your own risk.</p>
           </section>
 
           <section>
@@ -3035,7 +3035,7 @@ app.get('/safety', (c) => {
     <div class="max-w-3xl mx-auto px-4 py-12">
       <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-8">
         <h1 class="text-3xl font-extrabold text-gray-900 mb-2">🛡️ Safety Tips</h1>
-        <p class="text-gray-500 mb-8">Stay safe when buying and selling on BazaarPKMart.com</p>
+        <p class="text-gray-500 mb-8">Stay safe when buying and selling on BazaarPK.com</p>
 
         <div class="space-y-6">
 
