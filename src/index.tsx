@@ -450,15 +450,25 @@ app.get('/api/messages', async (c) => {
 
 const navHtml = (activePage = '') => `
 <!-- Top utility bar -->
-<div class="bg-[#1a237e] text-white text-xs py-1.5 px-4">
+<div style="background:linear-gradient(90deg,#0d1b5e 0%,#162270 50%,#0d1b5e 100%);" class="text-white text-xs py-1.5 px-4 border-b border-white/10">
   <div class="max-w-7xl mx-auto flex justify-between items-center">
-    <span class="flex items-center gap-1.5"><span class="text-orange-400">★</span> Pakistan's Most Trusted Marketplace – Buy &amp; Sell Safely</span>
-    <div class="hidden sm:flex items-center gap-4">
-      <a href="/about" class="hover:text-orange-300 transition-colors">Help</a>
-      <span class="text-gray-400">|</span>
-      <span>🌐 English</span>
-      <span class="text-gray-400">|</span>
-      <button id="topSignInBtn" class="hover:text-orange-300 transition-colors flex items-center gap-1">
+    <span class="flex items-center gap-2">
+      <span class="hidden sm:flex items-center gap-1.5 text-white/80">
+        <span class="inline-block w-4 h-3 rounded-sm overflow-hidden align-middle" style="background:#01411C;border:1px solid rgba(255,255,255,0.3)">
+          <span style="display:block;width:50%;height:100%;background:#ffffff;"></span>
+        </span>
+        🇵🇰
+      </span>
+      <span class="text-orange-300 font-semibold">Pakistan's #1 Trusted Marketplace</span>
+      <span class="hidden sm:inline text-white/50">–</span>
+      <span class="hidden sm:inline text-white/70">Buy &amp; Sell Safely</span>
+    </span>
+    <div class="flex items-center gap-3 sm:gap-4">
+      <a href="/about" class="hidden sm:inline hover:text-orange-300 transition-colors text-white/80">Help</a>
+      <span class="hidden sm:inline text-white/30">|</span>
+      <span class="text-white/70">🌐 English</span>
+      <span class="hidden sm:inline text-white/30">|</span>
+      <button id="topSignInBtn" class="hover:text-orange-300 transition-colors flex items-center gap-1 text-white/80">
         <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-8 8a8 8 0 1116 0H2z"/></svg>
         <span id="topSignInLabel">Sign In</span>
       </button>
@@ -466,59 +476,78 @@ const navHtml = (activePage = '') => `
   </div>
 </div>
 <!-- Main nav -->
-<nav class="bg-white shadow-md sticky top-0 z-50">
+<nav class="bg-white shadow-md sticky top-0 z-50" style="border-bottom:2px solid #f97316;">
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-    <div class="flex items-center gap-3 h-16">
+    <div class="flex items-center gap-3 h-[68px]">
       <!-- Logo -->
-      <a href="/" class="flex items-center gap-2 flex-shrink-0">
-        <div class="relative w-9 h-9 flex-shrink-0">
-          <div class="w-9 h-9 bg-gradient-to-br from-orange-500 to-orange-600 rounded-xl flex items-center justify-center shadow-lg">
-            <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6" stroke="white" stroke-width="2"/><path d="M16 10a4 4 0 01-8 0" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
-          </div>
+      <a href="/" class="flex items-center gap-2.5 flex-shrink-0 group">
+        <!-- Icon: layered B+PK badge -->
+        <div class="relative flex-shrink-0" style="width:44px;height:44px;">
+          <!-- Outer ring -->
+          <div style="position:absolute;inset:0;border-radius:14px;background:linear-gradient(135deg,#1a237e 0%,#283593 50%,#e65100 100%);box-shadow:0 4px 14px rgba(230,81,0,0.35),0 1px 4px rgba(26,35,126,0.4);"></div>
+          <!-- Inner white ring -->
+          <div style="position:absolute;inset:3px;border-radius:11px;background:linear-gradient(135deg,#1e2f99 0%,#1a237e 100%);"></div>
+          <!-- SVG icon -->
+          <svg style="position:absolute;inset:0;width:100%;height:100%;padding:9px;" viewBox="0 0 24 24" fill="none">
+            <!-- Shopping bag body -->
+            <path d="M4 7h16l-1.5 11a2 2 0 01-2 1.8H7.5a2 2 0 01-2-1.8L4 7z" fill="white" opacity="0.95"/>
+            <!-- Bag handle -->
+            <path d="M9 7V5a3 3 0 016 0v2" stroke="#ff6b2b" stroke-width="2" stroke-linecap="round" fill="none"/>
+            <!-- Star on bag -->
+            <path d="M12 11l0.7 2h2l-1.6 1.2 0.6 2L12 15l-1.7 1.2 0.6-2L9.3 13h2z" fill="#ff6b2b"/>
+          </svg>
         </div>
-        <div class="leading-tight">
-          <div class="text-lg font-extrabold tracking-tight"><span class="text-[#1a237e]">Bazaar</span><span class="text-orange-500">PK</span><span class="text-gray-400 font-normal text-sm">.com</span></div>
-          <div class="text-[10px] text-gray-400 font-medium tracking-wide -mt-0.5">Buy • Sell • Trade</div>
+        <!-- Text -->
+        <div class="leading-none">
+          <div class="flex items-baseline gap-0">
+            <span style="font-size:20px;font-weight:900;letter-spacing:-0.5px;color:#1a237e;font-family:system-ui,sans-serif;">Bazaar</span><span style="font-size:20px;font-weight:900;letter-spacing:-0.5px;color:#e65100;font-family:system-ui,sans-serif;">PK</span><span style="font-size:12px;font-weight:500;color:#9ca3af;letter-spacing:0px;font-family:system-ui,sans-serif;">.com</span>
+          </div>
+          <div style="font-size:9px;font-weight:700;letter-spacing:2px;color:#6b7280;text-transform:uppercase;margin-top:1px;">BUY • SELL • TRADE</div>
         </div>
       </a>
+      <!-- Divider -->
+      <div class="hidden lg:block w-px h-8 bg-gray-200 flex-shrink-0 mx-1"></div>
       <!-- Category dropdown -->
       <div class="hidden lg:flex flex-shrink-0">
-        <select onchange="window.location.href='/listings?category='+this.value" class="border border-gray-200 rounded-lg px-3 py-2 text-sm text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-orange-400 cursor-pointer">
-          <option value="">All Categories</option>
+        <select onchange="window.location.href='/listings?category='+this.value" class="border border-gray-200 rounded-lg px-3 py-2 text-sm text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-orange-400 cursor-pointer font-medium">
+          <option value="">☰ All Categories</option>
           ${['Mobiles','Cars','Property','Electronics','Furniture','Fashion','Books','Sports','Other'].map(c => `<option value="${c}">${c}</option>`).join('')}
         </select>
       </div>
       <!-- Search bar -->
       <div class="flex-1 flex">
-        <div class="flex w-full rounded-xl overflow-hidden border-2 border-orange-400 shadow-sm">
-          <input id="navSearch" type="text" placeholder="Search for anything – mobile, car, property..." class="flex-1 px-4 py-2.5 text-sm text-gray-700 outline-none bg-white" onkeydown="if(event.key==='Enter'){window.location.href='/listings?search='+encodeURIComponent(this.value)}">
-          <button onclick="window.location.href='/listings?search='+encodeURIComponent(document.getElementById('navSearch').value)" class="bg-orange-500 hover:bg-orange-600 px-5 text-white transition-colors">
+        <div class="flex w-full rounded-xl overflow-hidden shadow-sm" style="border:2px solid #e65100;">
+          <input id="navSearch" type="text" placeholder="Search mobiles, cars, property, electronics..." class="flex-1 px-4 py-2.5 text-sm text-gray-700 outline-none bg-white" onkeydown="if(event.key==='Enter'){window.location.href='/listings?search='+encodeURIComponent(this.value)}">
+          <button onclick="window.location.href='/listings?search='+encodeURIComponent(document.getElementById('navSearch').value)" style="background:linear-gradient(135deg,#f97316,#e65100);min-width:48px;" class="hover:opacity-90 px-5 text-white transition-opacity flex items-center justify-center">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/></svg>
           </button>
         </div>
       </div>
       <!-- Nav links -->
-      <div class="hidden lg:flex items-center gap-5 flex-shrink-0 text-sm font-medium">
-        <a href="/listings" class="${activePage==='listings'?'text-orange-500':'text-gray-600 hover:text-orange-500'} transition-colors">Browse</a>
-        <a href="/post-ad" class="flex flex-col items-center text-green-600 hover:text-green-700 transition-colors">
+      <div class="hidden lg:flex items-center gap-1 flex-shrink-0 text-sm font-medium">
+        <a href="/listings" class="flex flex-col items-center px-3 py-1.5 rounded-lg transition-colors ${activePage==='listings'?'text-orange-500 bg-orange-50':'text-gray-600 hover:text-orange-500 hover:bg-gray-50'}">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
+          <span class="text-xs mt-0.5">Browse</span>
+        </a>
+        <a href="/post-ad" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-          <span class="text-xs">Free Plans</span>
+          <span class="text-xs mt-0.5">Free Plans</span>
         </a>
-        <a href="/dashboard" class="flex flex-col items-center text-gray-600 hover:text-orange-500 transition-colors">
+        <a href="/dashboard" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-orange-500 hover:bg-gray-50 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
-          <span class="text-xs">My Ads</span>
+          <span class="text-xs mt-0.5">My Ads</span>
         </a>
-        <a href="#" class="flex flex-col items-center text-gray-600 hover:text-orange-500 transition-colors">
+        <a href="#" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-orange-500 hover:bg-gray-50 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>
-          <span class="text-xs">Chat</span>
+          <span class="text-xs mt-0.5">Chat</span>
         </a>
-        <button id="userMenuBtn" class="flex items-center gap-1.5 border border-gray-200 text-gray-700 px-3 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors">
+        <button id="userMenuBtn" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-orange-500 hover:bg-gray-50 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
-          <span id="navUserLabel">Sign In</span>
+          <span class="text-xs mt-0.5" id="navUserLabel">Sign In</span>
         </button>
       </div>
       <!-- Post Ad CTA -->
-      <a href="/post-ad" class="flex-shrink-0 flex items-center gap-1.5 bg-orange-500 hover:bg-orange-600 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-colors shadow-lg">
+      <a href="/post-ad" style="background:linear-gradient(135deg,#f97316,#e65100);box-shadow:0 4px 12px rgba(230,81,0,0.35);" class="flex-shrink-0 flex items-center gap-1.5 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-all hover:opacity-90 hover:shadow-lg">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
         Post Ad
       </a>
@@ -549,13 +578,22 @@ const footerHtml = `
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
     <div class="grid grid-cols-1 md:grid-cols-4 gap-8 mb-8">
       <div class="col-span-1 md:col-span-2">
-        <div class="flex items-center gap-2 mb-3">
-          <div class="w-9 h-9 bg-gradient-to-br from-orange-500 to-orange-600 rounded-xl flex items-center justify-center shadow-lg">
-            <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6" stroke="white" stroke-width="2"/><path d="M16 10a4 4 0 01-8 0" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+        <div class="flex items-center gap-2.5 mb-3">
+          <!-- Footer logo icon -->
+          <div class="relative flex-shrink-0" style="width:40px;height:40px;">
+            <div style="position:absolute;inset:0;border-radius:12px;background:linear-gradient(135deg,#1a237e 0%,#283593 50%,#e65100 100%);box-shadow:0 3px 10px rgba(0,0,0,0.4);"></div>
+            <div style="position:absolute;inset:3px;border-radius:9px;background:linear-gradient(135deg,#1e2f99 0%,#1a237e 100%);"></div>
+            <svg style="position:absolute;inset:0;width:100%;height:100%;padding:8px;" viewBox="0 0 24 24" fill="none">
+              <path d="M4 7h16l-1.5 11a2 2 0 01-2 1.8H7.5a2 2 0 01-2-1.8L4 7z" fill="white" opacity="0.95"/>
+              <path d="M9 7V5a3 3 0 016 0v2" stroke="#ff6b2b" stroke-width="2" stroke-linecap="round" fill="none"/>
+              <path d="M12 11l0.7 2h2l-1.6 1.2 0.6 2L12 15l-1.7 1.2 0.6-2L9.3 13h2z" fill="#ff6b2b"/>
+            </svg>
           </div>
-          <div class="leading-tight">
-            <div class="text-lg font-extrabold tracking-tight text-white">Bazaar<span class="text-orange-400">PK</span><span class="text-gray-500 font-normal text-sm">.com</span></div>
-            <div class="text-[10px] text-gray-400 font-medium tracking-wide">Buy • Sell • Trade</div>
+          <div class="leading-none">
+            <div class="flex items-baseline gap-0">
+              <span style="font-size:18px;font-weight:900;letter-spacing:-0.5px;color:#ffffff;font-family:system-ui,sans-serif;">Bazaar</span><span style="font-size:18px;font-weight:900;letter-spacing:-0.5px;color:#fb923c;font-family:system-ui,sans-serif;">PK</span><span style="font-size:11px;font-weight:500;color:#6b7280;letter-spacing:0px;font-family:system-ui,sans-serif;">.com</span>
+            </div>
+            <div style="font-size:9px;font-weight:700;letter-spacing:2px;color:#6b7280;text-transform:uppercase;margin-top:1px;">BUY • SELL • TRADE</div>
           </div>
         </div>
         <p class="text-sm leading-relaxed max-w-sm">Pakistan's safest and most trusted online marketplace. Buy, sell and discover amazing deals near you.</p>
