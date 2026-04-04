@@ -50,7 +50,7 @@ app.get('/api/listings', async (c) => {
     const maxPrice = c.req.query('maxPrice')
     const search = c.req.query('search')
 
-    let where = "WHERE l.status = 'active'"
+    let where = "WHERE l.status = 'active' AND l.photo_status = 'approved'"
     const params: any[] = []
 
     if (category && category !== 'all' && category !== '') {
@@ -129,7 +129,7 @@ app.get('/api/listings/featured', async (c) => {
              (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
       FROM listings l
       JOIN users u ON l.user_id = u.id
-      WHERE l.status = 'active' AND l.featured = 1
+      WHERE l.status = 'active' AND l.photo_status = 'approved' AND l.featured = 1
       ORDER BY l.created_at DESC
       LIMIT 6
     `).all()
@@ -166,7 +166,7 @@ app.get('/api/listings/:id', async (c) => {
              NULL as seller_rating, 0 as seller_reviews
       FROM listings l
       JOIN users u ON l.user_id = u.id
-      WHERE l.id = ? AND l.status = 'active'
+      WHERE l.id = ? AND l.status = 'active' AND l.photo_status = 'approved'
     `).bind(id).first<any>()
 
     if (!row) return c.json({ error: 'Listing not found' }, 404)
@@ -200,13 +200,15 @@ app.post('/api/listings', async (c) => {
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
 
     const result = await DB.prepare(`
-      INSERT INTO listings (user_id, title, description, price, price_negotiable, category, 
-                            sub_category, condition, city, area, photos, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO listings (user_id, title, description, price, price_negotiable, category,
+                            sub_category, condition, city, area, photos, expires_at, photo_status, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       user_id, title, description || '', price, price_negotiable ? 1 : 0,
       category, sub_category || null, condition || 'used', city, area || '',
-      JSON.stringify(photos || []), expiresAt
+      JSON.stringify(photos || []), expiresAt,
+      (photos && photos.length > 0) ? 'pending_review' : 'approved',
+      (photos && photos.length > 0) ? 'pending' : 'active'
     ).run()
 
 
@@ -567,7 +569,7 @@ app.get('/', async (c) => {
              l.condition, l.photos, l.views, l.saves, l.featured, l.created_at,
              (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified
       FROM listings l JOIN users u ON l.user_id = u.id
-      WHERE l.status = 'active'
+      WHERE l.status = 'active' AND l.photo_status = 'approved'
       ORDER BY l.featured DESC, l.created_at DESC LIMIT 6
     `).all()
     latestListings = (rows.results || []).map((r: any) => ({
@@ -1538,6 +1540,834 @@ app.get('/about', (c) => {
     </section>
 
     ${footerHtml}
+  `))
+})
+
+// ─── ADMIN MIDDLEWARE HELPER ─────────────────────────────────────────────────
+async function requireAdmin(c: any): Promise<{ userId: number } | null> {
+  const auth = c.req.header('Authorization')
+  const token = auth?.replace('Bearer ', '')
+  if (!token) return null
+  const { DB } = c.env
+  const session = await DB.prepare(`
+    SELECT s.user_id FROM sessions s
+    JOIN users u ON s.user_id = u.id
+    WHERE s.token = ? AND s.expires_at > datetime('now') AND u.is_admin = 1
+  `).bind(token).first<any>()
+  return session ? { userId: session.user_id } : null
+}
+
+// ─── API: ADMIN ───────────────────────────────────────────────────────────────
+
+// GET /api/admin/stats
+app.get('/api/admin/stats', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const [users, listings, pending, active, rejected] = await Promise.all([
+      DB.prepare(`SELECT COUNT(*) as c FROM users`).first<any>(),
+      DB.prepare(`SELECT COUNT(*) as c FROM listings`).first<any>(),
+      DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE photo_status='pending_review'`).first<any>(),
+      DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE status='active' AND photo_status='approved'`).first<any>(),
+      DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE photo_status='rejected'`).first<any>(),
+    ])
+    return c.json({
+      users: users?.c || 0,
+      listings: listings?.c || 0,
+      pending_review: pending?.c || 0,
+      active_listings: active?.c || 0,
+      rejected: rejected?.c || 0,
+    })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// GET /api/admin/users
+app.get('/api/admin/users', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const page = Math.max(1, parseInt(c.req.query('page') || '1'))
+    const limit = 20
+    const offset = (page - 1) * limit
+    const search = c.req.query('search') || ''
+    let where = '1=1'
+    const params: any[] = []
+    if (search) {
+      where += ` AND ((first_name || ' ' || last_name) LIKE ? OR email LIKE ? OR phone LIKE ?)`
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`)
+    }
+    const total = await DB.prepare(`SELECT COUNT(*) as c FROM users WHERE ${where}`).bind(...params).first<any>()
+    const rows = await DB.prepare(`
+      SELECT id, (first_name || ' ' || last_name) as name, email, phone, city,
+             cnic_verified, is_admin, created_at,
+             (SELECT COUNT(*) FROM listings WHERE user_id=users.id) as total_ads,
+             (SELECT COUNT(*) FROM listings WHERE user_id=users.id AND status='active') as active_ads
+      FROM users WHERE ${where}
+      ORDER BY created_at DESC LIMIT ? OFFSET ?
+    `).bind(...params, limit, offset).all()
+    return c.json({ users: rows.results || [], total: total?.c || 0, page, pages: Math.ceil((total?.c || 0) / limit) })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// PUT /api/admin/users/:id
+app.put('/api/admin/users/:id', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const id = parseInt(c.req.param('id'))
+    const { cnic_verified, is_admin, action } = await c.req.json()
+    if (action === 'ban') {
+      await DB.prepare(`UPDATE listings SET status='banned' WHERE user_id=?`).bind(id).run()
+      return c.json({ success: true, message: 'User listings banned' })
+    }
+    if (typeof cnic_verified !== 'undefined') {
+      await DB.prepare(`UPDATE users SET cnic_verified=? WHERE id=?`).bind(cnic_verified ? 1 : 0, id).run()
+    }
+    if (typeof is_admin !== 'undefined') {
+      await DB.prepare(`UPDATE users SET is_admin=? WHERE id=?`).bind(is_admin ? 1 : 0, id).run()
+    }
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// GET /api/admin/listings
+app.get('/api/admin/listings', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const page = Math.max(1, parseInt(c.req.query('page') || '1'))
+    const limit = 20
+    const offset = (page - 1) * limit
+    const filter = c.req.query('filter') || 'all'
+    const search = c.req.query('search') || ''
+    let where = '1=1'
+    const params: any[] = []
+    if (filter === 'pending') { where += ` AND l.photo_status='pending_review'`; }
+    else if (filter === 'approved') { where += ` AND l.photo_status='approved'`; }
+    else if (filter === 'rejected') { where += ` AND l.photo_status='rejected'`; }
+    else if (filter === 'active') { where += ` AND l.status='active'`; }
+    if (search) {
+      where += ` AND (l.title LIKE ? OR l.category LIKE ?)`
+      params.push(`%${search}%`, `%${search}%`)
+    }
+    const total = await DB.prepare(`SELECT COUNT(*) as c FROM listings l WHERE ${where}`).bind(...params).first<any>()
+    const rows = await DB.prepare(`
+      SELECT l.id, l.title, l.price, l.category, l.city, l.condition, l.photos,
+             l.status, l.photo_status, l.admin_note, l.rejection_reason,
+             l.featured, l.views, l.saves, l.created_at,
+             (u.first_name || ' ' || u.last_name) as seller_name,
+             u.email as seller_email, u.id as seller_id, u.cnic_verified as seller_verified
+      FROM listings l JOIN users u ON l.user_id = u.id
+      WHERE ${where}
+      ORDER BY CASE l.photo_status WHEN 'pending_review' THEN 0 ELSE 1 END, l.created_at DESC
+      LIMIT ? OFFSET ?
+    `).bind(...params, limit, offset).all()
+    const items = (rows.results || []).map((r: any) => ({
+      ...r, photos: parsePhotos(r.photos)
+    }))
+    return c.json({ items, total: total?.c || 0, page, pages: Math.ceil((total?.c || 0) / limit) })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// PUT /api/admin/listings/:id/approve
+app.put('/api/admin/listings/:id/approve', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const id = parseInt(c.req.param('id'))
+    const { note } = await c.req.json().catch(() => ({ note: '' }))
+    await DB.prepare(`
+      UPDATE listings SET photo_status='approved', status='active', admin_note=?, rejection_reason=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?
+    `).bind(note || null, id).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// PUT /api/admin/listings/:id/reject
+app.put('/api/admin/listings/:id/reject', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const id = parseInt(c.req.param('id'))
+    const { reason } = await c.req.json()
+    if (!reason) return c.json({ error: 'Rejection reason required' }, 400)
+    await DB.prepare(`
+      UPDATE listings SET photo_status='rejected', status='pending', rejection_reason=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
+    `).bind(reason, id).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// PUT /api/admin/listings/:id
+app.put('/api/admin/listings/:id', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const id = parseInt(c.req.param('id'))
+    const { status, featured, title, price, description } = await c.req.json()
+    const updates: string[] = []
+    const params: any[] = []
+    if (typeof status !== 'undefined') { updates.push('status=?'); params.push(status) }
+    if (typeof featured !== 'undefined') { updates.push('featured=?'); params.push(featured ? 1 : 0) }
+    if (typeof title !== 'undefined') { updates.push('title=?'); params.push(title) }
+    if (typeof price !== 'undefined') { updates.push('price=?'); params.push(price) }
+    if (typeof description !== 'undefined') { updates.push('description=?'); params.push(description) }
+    if (updates.length === 0) return c.json({ error: 'Nothing to update' }, 400)
+    updates.push('updated_at=CURRENT_TIMESTAMP')
+    params.push(id)
+    await DB.prepare(`UPDATE listings SET ${updates.join(', ')} WHERE id=?`).bind(...params).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// DELETE /api/admin/listings/:id
+app.delete('/api/admin/listings/:id', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const id = parseInt(c.req.param('id'))
+    await DB.prepare(`DELETE FROM listings WHERE id=?`).bind(id).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// GET /api/admin/settings
+app.get('/api/admin/settings', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const rows = await DB.prepare(`SELECT key, value, label FROM site_settings ORDER BY key`).all()
+    return c.json({ settings: rows.results || [] })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// PUT /api/admin/settings
+app.put('/api/admin/settings', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const { key, value } = await c.req.json()
+    if (!key || typeof value === 'undefined') return c.json({ error: 'key and value required' }, 400)
+    await DB.prepare(`UPDATE site_settings SET value=?, updated_at=CURRENT_TIMESTAMP WHERE key=?`).bind(value, key).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// ─── ADMIN DASHBOARD PAGE ─────────────────────────────────────────────────────
+app.get('/admin', (c) => {
+  return c.html(baseHtml('Admin Dashboard', `
+    ${navHtml()}
+    <div class="min-h-screen bg-gray-50">
+      <!-- Admin Auth Gate -->
+      <div id="adminAuthGate" class="hidden flex items-center justify-center min-h-screen">
+        <div class="text-center bg-white rounded-2xl p-10 shadow border border-gray-100 max-w-sm w-full mx-4">
+          <div class="text-5xl mb-4">🔐</div>
+          <h2 class="text-xl font-bold text-gray-900 mb-2">Admin Access Only</h2>
+          <p class="text-gray-500 text-sm mb-5">You must be signed in as an administrator.</p>
+          <a href="/login?redirect=/admin" class="inline-block bg-green-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-green-700 w-full text-center">Sign In</a>
+        </div>
+      </div>
+
+      <!-- Admin Dashboard Content -->
+      <div id="adminContent" class="hidden">
+        <!-- Top Bar -->
+        <div class="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between sticky top-16 z-40">
+          <div class="flex items-center gap-3">
+            <div class="w-8 h-8 bg-red-600 rounded-lg flex items-center justify-center">
+              <span class="text-white text-sm font-bold">A</span>
+            </div>
+            <div>
+              <h1 class="font-bold text-gray-900 text-sm">BazaarPK Admin</h1>
+              <p class="text-xs text-gray-500" id="adminWelcome"></p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <a href="/" target="_blank" class="text-xs border border-gray-200 px-3 py-1.5 rounded-lg hover:bg-gray-50 text-gray-600">View Site ↗</a>
+            <button onclick="adminLogout()" class="text-xs border border-red-200 text-red-600 px-3 py-1.5 rounded-lg hover:bg-red-50">Sign Out</button>
+          </div>
+        </div>
+
+        <!-- Tab Navigation -->
+        <div class="bg-white border-b border-gray-200 px-6">
+          <div class="flex gap-0 overflow-x-auto">
+            ${[
+              ['overview', '📊', 'Overview'],
+              ['pending', '⏳', 'Pending Review'],
+              ['listings', '📋', 'All Listings'],
+              ['users', '👥', 'Users'],
+              ['settings', '⚙️', 'Site Settings'],
+            ].map(([tab, icon, label]) => `
+              <button onclick="switchTab('${tab}')" id="tab-${tab}"
+                class="tab-btn flex items-center gap-1.5 px-4 py-3.5 text-sm font-medium border-b-2 border-transparent text-gray-500 hover:text-gray-700 whitespace-nowrap transition-colors">
+                ${icon} ${label}
+              </button>`).join('')}
+          </div>
+        </div>
+
+        <div class="max-w-7xl mx-auto px-4 py-6">
+
+          <!-- OVERVIEW TAB -->
+          <div id="tab-content-overview" class="tab-content">
+            <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
+              <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
+                <div id="stat-users" class="text-3xl font-extrabold text-blue-600">-</div>
+                <div class="text-xs text-gray-500 mt-1">Total Users</div>
+              </div>
+              <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
+                <div id="stat-listings" class="text-3xl font-extrabold text-green-600">-</div>
+                <div class="text-xs text-gray-500 mt-1">Total Listings</div>
+              </div>
+              <div class="bg-white rounded-xl border border-orange-100 p-4 text-center shadow-sm border-2">
+                <div id="stat-pending" class="text-3xl font-extrabold text-orange-500">-</div>
+                <div class="text-xs text-gray-500 mt-1">Pending Review</div>
+              </div>
+              <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
+                <div id="stat-active" class="text-3xl font-extrabold text-emerald-600">-</div>
+                <div class="text-xs text-gray-500 mt-1">Active Listings</div>
+              </div>
+              <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
+                <div id="stat-rejected" class="text-3xl font-extrabold text-red-500">-</div>
+                <div class="text-xs text-gray-500 mt-1">Rejected</div>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl border border-orange-200 p-5 mb-4">
+              <h3 class="font-bold text-gray-900 mb-1 flex items-center gap-2">⏳ Latest Pending Photo Reviews</h3>
+              <p class="text-xs text-gray-500 mb-4">These listings are waiting for your photo approval before going live.</p>
+              <div id="overview-pending-list">
+                <div class="flex items-center justify-center py-6"><div class="w-6 h-6 border-4 border-orange-400 border-t-transparent rounded-full animate-spin"></div></div>
+              </div>
+              <button onclick="switchTab('pending')" class="mt-3 text-sm text-orange-600 font-semibold hover:underline">View all pending →</button>
+            </div>
+          </div>
+
+          <!-- PENDING REVIEW TAB -->
+          <div id="tab-content-pending" class="tab-content hidden">
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="font-bold text-gray-900">📸 Photo Approval Queue</h2>
+              <button onclick="loadPendingListings()" class="text-sm text-green-600 font-semibold hover:underline">↺ Refresh</button>
+            </div>
+            <div id="pending-listings-container">
+              <div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-orange-400 border-t-transparent rounded-full animate-spin"></div></div>
+            </div>
+          </div>
+
+          <!-- ALL LISTINGS TAB -->
+          <div id="tab-content-listings" class="tab-content hidden">
+            <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
+              <h2 class="font-bold text-gray-900">📋 All Listings</h2>
+              <div class="flex gap-2">
+                <input id="listings-search" type="text" placeholder="Search..." class="border border-gray-200 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-green-500 outline-none w-40">
+                <select id="listings-filter" class="border border-gray-200 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <option value="all">All</option>
+                  <option value="pending">Pending</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="active">Active</option>
+                </select>
+                <button onclick="loadAllListings()" class="bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-green-700">Search</button>
+              </div>
+            </div>
+            <div id="all-listings-container">
+              <div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin"></div></div>
+            </div>
+            <div id="listings-pagination" class="flex justify-center gap-2 mt-4"></div>
+          </div>
+
+          <!-- USERS TAB -->
+          <div id="tab-content-users" class="tab-content hidden">
+            <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
+              <h2 class="font-bold text-gray-900">👥 All Users</h2>
+              <div class="flex gap-2">
+                <input id="users-search" type="text" placeholder="Search users..." class="border border-gray-200 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-green-500 outline-none w-48">
+                <button onclick="loadUsers()" class="bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-green-700">Search</button>
+              </div>
+            </div>
+            <div id="users-container">
+              <div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div></div>
+            </div>
+            <div id="users-pagination" class="flex justify-center gap-2 mt-4"></div>
+          </div>
+
+          <!-- SETTINGS TAB -->
+          <div id="tab-content-settings" class="tab-content hidden">
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="font-bold text-gray-900">⚙️ Site Settings & Content Editor</h2>
+              <span class="text-xs text-gray-500 bg-gray-100 px-2 py-1 rounded">Changes apply immediately after save</span>
+            </div>
+            <div id="settings-container">
+              <div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-purple-500 border-t-transparent rounded-full animate-spin"></div></div>
+            </div>
+          </div>
+
+        </div><!-- end max-w-7xl -->
+      </div><!-- end adminContent -->
+    </div>
+
+    <!-- Reject Modal -->
+    <div id="rejectModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+      <div class="bg-white rounded-2xl p-6 w-full max-w-md shadow-2xl">
+        <h3 class="font-bold text-gray-900 mb-3">❌ Reject Listing</h3>
+        <p class="text-sm text-gray-500 mb-3">Please provide a reason — it will be shown to the seller.</p>
+        <textarea id="rejectReason" rows="3" class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-red-500 outline-none resize-none mb-4" placeholder="e.g. Image contains inappropriate content, please resubmit with proper photos."></textarea>
+        <div class="flex gap-3">
+          <button onclick="confirmReject()" class="flex-1 bg-red-600 text-white font-semibold py-2.5 rounded-xl hover:bg-red-700 text-sm">Confirm Reject</button>
+          <button onclick="closeRejectModal()" class="flex-1 border border-gray-200 text-gray-700 font-medium py-2.5 rounded-xl hover:bg-gray-50 text-sm">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Edit Listing Modal -->
+    <div id="editModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+      <div class="bg-white rounded-2xl p-6 w-full max-w-lg shadow-2xl max-h-[90vh] overflow-y-auto">
+        <h3 class="font-bold text-gray-900 mb-4">✏️ Edit Listing</h3>
+        <input type="hidden" id="editListingId">
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-gray-600 mb-1">Title</label>
+            <input id="editTitle" type="text" class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-gray-600 mb-1">Price (Rs)</label>
+            <input id="editPrice" type="number" class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-gray-600 mb-1">Description</label>
+            <textarea id="editDescription" rows="4" class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none resize-none"></textarea>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1">Status</label>
+              <select id="editStatus" class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                <option value="active">Active</option>
+                <option value="pending">Pending</option>
+                <option value="sold">Sold</option>
+                <option value="expired">Expired</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1">Featured</label>
+              <select id="editFeatured" class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                <option value="0">No</option>
+                <option value="1">Yes ⭐</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="flex gap-3 mt-5">
+          <button onclick="confirmEdit()" class="flex-1 bg-green-600 text-white font-semibold py-2.5 rounded-xl hover:bg-green-700 text-sm">Save Changes</button>
+          <button onclick="closeEditModal()" class="flex-1 border border-gray-200 text-gray-700 font-medium py-2.5 rounded-xl hover:bg-gray-50 text-sm">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+    const token = localStorage.getItem('bazaarpk_token');
+    const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
+    let rejectListingId = null;
+
+    // Auth check
+    async function checkAdminAuth() {
+      if (!token) { document.getElementById('adminAuthGate').classList.remove('hidden'); return; }
+      try {
+        const res = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + token } });
+        const data = await res.json();
+        if (!data.id || !data.cnic_verified === undefined) throw new Error('Not admin');
+        // Check admin via stats endpoint
+        const statsRes = await fetch('/api/admin/stats', { headers: { 'Authorization': 'Bearer ' + token } });
+        if (!statsRes.ok) { document.getElementById('adminAuthGate').classList.remove('hidden'); return; }
+        document.getElementById('adminContent').classList.remove('hidden');
+        document.getElementById('adminWelcome').textContent = 'Logged in as ' + (data.name || 'Admin');
+        loadOverview();
+        switchTab('overview');
+      } catch(e) {
+        document.getElementById('adminAuthGate').classList.remove('hidden');
+      }
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+      document.querySelectorAll('.tab-btn').forEach(el => {
+        el.classList.remove('border-green-600', 'text-green-600');
+        el.classList.add('border-transparent', 'text-gray-500');
+      });
+      document.getElementById('tab-content-' + tab).classList.remove('hidden');
+      const btn = document.getElementById('tab-' + tab);
+      btn.classList.remove('border-transparent', 'text-gray-500');
+      btn.classList.add('border-green-600', 'text-green-600');
+      if (tab === 'pending') loadPendingListings();
+      else if (tab === 'listings') loadAllListings();
+      else if (tab === 'users') loadUsers();
+      else if (tab === 'settings') loadSettings();
+    }
+
+    function authHeaders() { return { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }; }
+
+    function formatPrice(p) {
+      if (p >= 10000000) return 'Rs ' + (p/10000000).toFixed(1) + ' Cr';
+      if (p >= 100000) return 'Rs ' + (p/100000).toFixed(1) + ' Lac';
+      return 'Rs ' + p.toLocaleString('en-PK');
+    }
+
+    function statusBadge(status, photoStatus) {
+      const badges = {
+        'approved': '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full font-medium">✅ Approved</span>',
+        'pending_review': '<span class="bg-orange-100 text-orange-700 text-xs px-2 py-0.5 rounded-full font-medium animate-pulse">⏳ Pending Review</span>',
+        'rejected': '<span class="bg-red-100 text-red-700 text-xs px-2 py-0.5 rounded-full font-medium">❌ Rejected</span>',
+      };
+      return badges[photoStatus] || badges['approved'];
+    }
+
+    // OVERVIEW
+    async function loadOverview() {
+      const res = await fetch('/api/admin/stats', { headers: authHeaders() });
+      const data = await res.json();
+      document.getElementById('stat-users').textContent = data.users;
+      document.getElementById('stat-listings').textContent = data.listings;
+      document.getElementById('stat-pending').textContent = data.pending_review;
+      document.getElementById('stat-active').textContent = data.active_listings;
+      document.getElementById('stat-rejected').textContent = data.rejected;
+
+      // Load latest 5 pending
+      const pRes = await fetch('/api/admin/listings?filter=pending&page=1', { headers: authHeaders() });
+      const pData = await pRes.json();
+      const container = document.getElementById('overview-pending-list');
+      if (!pData.items || pData.items.length === 0) {
+        container.innerHTML = '<p class="text-sm text-gray-400 text-center py-4">🎉 No pending reviews — all caught up!</p>';
+        return;
+      }
+      container.innerHTML = pData.items.slice(0,5).map(l => \`
+        <div class="flex items-center gap-3 py-2.5 border-b border-gray-50 last:border-0">
+          <div class="w-10 h-10 bg-orange-50 rounded-lg flex items-center justify-center text-lg flex-shrink-0">
+            \${l.photos && l.photos[0] ? \`<img src="\${l.photos[0]}" class="w-full h-full object-cover rounded-lg">\` : '📦'}
+          </div>
+          <div class="flex-1 min-w-0">
+            <p class="font-semibold text-sm text-gray-900 truncate">\${l.title}</p>
+            <p class="text-xs text-gray-400">\${l.seller_name} • \${l.category} • \${formatPrice(l.price)}</p>
+          </div>
+          <div class="flex gap-1.5">
+            <button onclick="approveListing(\${l.id})" class="bg-green-600 text-white text-xs px-2.5 py-1.5 rounded-lg hover:bg-green-700 font-medium">✓ Approve</button>
+            <button onclick="openRejectModal(\${l.id})" class="bg-red-500 text-white text-xs px-2.5 py-1.5 rounded-lg hover:bg-red-600 font-medium">✕ Reject</button>
+          </div>
+        </div>\`).join('');
+    }
+
+    // PENDING LISTINGS
+    async function loadPendingListings() {
+      const container = document.getElementById('pending-listings-container');
+      container.innerHTML = '<div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-orange-400 border-t-transparent rounded-full animate-spin"></div></div>';
+      const res = await fetch('/api/admin/listings?filter=pending&page=1', { headers: authHeaders() });
+      const data = await res.json();
+      if (!data.items || data.items.length === 0) {
+        container.innerHTML = '<div class="text-center py-16 bg-white rounded-xl border border-gray-100"><p class="text-4xl mb-3">🎉</p><p class="text-gray-600 font-semibold">No listings pending review</p><p class="text-gray-400 text-sm mt-1">All listings have been reviewed!</p></div>';
+        return;
+      }
+      container.innerHTML = data.items.map(l => \`
+        <div class="bg-white rounded-xl border-2 border-orange-100 p-5 mb-4 shadow-sm">
+          <div class="flex flex-col lg:flex-row gap-5">
+            <!-- Photos -->
+            <div class="flex gap-2 flex-shrink-0">
+              \${l.photos && l.photos.length > 0
+                ? l.photos.slice(0,4).map((p,i) => \`<img src="\${p}" class="w-20 h-20 object-cover rounded-lg border border-gray-200" alt="Photo \${i+1}">\`).join('')
+                : '<div class="w-20 h-20 bg-gray-100 rounded-lg flex items-center justify-center text-3xl">📦</div>'}
+            </div>
+            <!-- Details -->
+            <div class="flex-1">
+              <div class="flex items-start justify-between gap-2 mb-2">
+                <div>
+                  <h3 class="font-bold text-gray-900">\${l.title}</h3>
+                  <div class="flex flex-wrap gap-2 mt-1 text-xs text-gray-500">
+                    <span class="bg-gray-100 px-2 py-0.5 rounded">\${l.category}</span>
+                    <span class="bg-gray-100 px-2 py-0.5 rounded">📍 \${l.city}</span>
+                    <span class="bg-gray-100 px-2 py-0.5 rounded">\${l.condition}</span>
+                    <span class="bg-green-50 text-green-700 px-2 py-0.5 rounded font-semibold">\${formatPrice(l.price)}</span>
+                  </div>
+                </div>
+                \${statusBadge(l.status, l.photo_status)}
+              </div>
+              <div class="flex items-center gap-2 mb-3 text-sm">
+                <div class="w-7 h-7 bg-blue-100 rounded-full flex items-center justify-center text-blue-700 font-bold text-xs">\${l.seller_name?.charAt(0)}</div>
+                <div>
+                  <span class="font-medium text-gray-800">\${l.seller_name}</span>
+                  <span class="text-gray-400 mx-1">·</span>
+                  <span class="text-gray-500 text-xs">\${l.seller_email}</span>
+                  \${l.seller_verified ? '<span class="ml-1 text-xs text-green-600">✅ CNIC</span>' : '<span class="ml-1 text-xs text-gray-400">⏳ Unverified</span>'}
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="approveListing(\${l.id})" class="bg-green-600 text-white text-sm px-4 py-2 rounded-xl hover:bg-green-700 font-semibold flex items-center gap-1.5">✅ Approve & Publish</button>
+                <button onclick="openRejectModal(\${l.id})" class="bg-red-500 text-white text-sm px-4 py-2 rounded-xl hover:bg-red-600 font-semibold flex items-center gap-1.5">❌ Reject</button>
+                <a href="/listings/\${l.id}" target="_blank" class="border border-gray-200 text-gray-700 text-sm px-4 py-2 rounded-xl hover:bg-gray-50 font-medium">👁 View</a>
+                <button onclick="openEditModal(\${l.id}, \`\${l.title.replace(/\`/g,'')}\`, \${l.price}, \`\${(l.description||'').replace(/\`/g,'')}\`, '\${l.status}', \${l.featured?1:0})" class="border border-blue-200 text-blue-700 text-sm px-4 py-2 rounded-xl hover:bg-blue-50 font-medium">✏️ Edit</button>
+              </div>
+            </div>
+          </div>
+        </div>\`).join('');
+    }
+
+    // ALL LISTINGS
+    let allListingsPage = 1;
+    async function loadAllListings(page) {
+      allListingsPage = page || 1;
+      const container = document.getElementById('all-listings-container');
+      const filter = document.getElementById('listings-filter').value;
+      const search = document.getElementById('listings-search').value;
+      container.innerHTML = '<div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin"></div></div>';
+      const res = await fetch(\`/api/admin/listings?filter=\${filter}&search=\${encodeURIComponent(search)}&page=\${allListingsPage}\`, { headers: authHeaders() });
+      const data = await res.json();
+      if (!data.items || data.items.length === 0) {
+        container.innerHTML = '<div class="text-center py-12 bg-white rounded-xl border border-gray-100"><p class="text-gray-500">No listings found</p></div>';
+        document.getElementById('listings-pagination').innerHTML = '';
+        return;
+      }
+      container.innerHTML = '<div class="bg-white rounded-xl border border-gray-100 overflow-hidden shadow-sm"><table class="w-full text-sm"><thead class="bg-gray-50 border-b border-gray-100"><tr><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Listing</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden md:table-cell">Seller</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden lg:table-cell">Price</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Status</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Actions</th></tr></thead><tbody>' +
+        data.items.map(l => \`
+          <tr class="border-b border-gray-50 hover:bg-gray-50">
+            <td class="px-4 py-3">
+              <div class="flex items-center gap-2">
+                <div class="w-9 h-9 bg-gray-100 rounded-lg flex items-center justify-center text-base flex-shrink-0 overflow-hidden">
+                  \${l.photos && l.photos[0] ? \`<img src="\${l.photos[0]}" class="w-full h-full object-cover">\` : '📦'}
+                </div>
+                <div class="min-w-0">
+                  <p class="font-medium text-gray-900 truncate max-w-[180px]">\${l.title}</p>
+                  <p class="text-xs text-gray-400">\${l.category} · \${l.city}</p>
+                </div>
+              </div>
+            </td>
+            <td class="px-4 py-3 hidden md:table-cell">
+              <p class="font-medium text-gray-700 text-xs">\${l.seller_name}</p>
+              <p class="text-gray-400 text-xs">\${l.seller_email}</p>
+            </td>
+            <td class="px-4 py-3 hidden lg:table-cell">
+              <span class="font-semibold text-green-700">\${formatPrice(l.price)}</span>
+            </td>
+            <td class="px-4 py-3">
+              \${statusBadge(l.status, l.photo_status)}
+              \${l.featured ? '<span class="ml-1 text-xs bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded-full">⭐</span>' : ''}
+            </td>
+            <td class="px-4 py-3">
+              <div class="flex gap-1">
+                \${l.photo_status === 'pending_review' ? \`
+                  <button onclick="approveListing(\${l.id})" class="bg-green-600 text-white text-xs px-2 py-1 rounded-lg hover:bg-green-700" title="Approve">✓</button>
+                  <button onclick="openRejectModal(\${l.id})" class="bg-red-500 text-white text-xs px-2 py-1 rounded-lg hover:bg-red-600" title="Reject">✕</button>
+                \` : ''}
+                <button onclick="openEditModal(\${l.id}, \`\${l.title.replace(/\`/g,'')}\`, \${l.price}, \`\${(l.description||'').replace(/\`/g,'')}\`, '\${l.status}', \${l.featured?1:0})" class="border border-blue-200 text-blue-700 text-xs px-2 py-1 rounded-lg hover:bg-blue-50" title="Edit">✏️</button>
+                <button onclick="deleteListing(\${l.id})" class="border border-red-200 text-red-500 text-xs px-2 py-1 rounded-lg hover:bg-red-50" title="Delete">🗑</button>
+              </div>
+            </td>
+          </tr>\`).join('') + '</tbody></table></div>';
+
+      // Pagination
+      const pag = document.getElementById('listings-pagination');
+      pag.innerHTML = data.pages > 1 ? Array.from({length: data.pages}, (_,i) => i+1).map(p =>
+        \`<button onclick="loadAllListings(\${p})" class="w-8 h-8 rounded-lg text-xs font-medium \${p===allListingsPage?'bg-green-600 text-white':'bg-white border border-gray-200 text-gray-700 hover:bg-green-50'}">\${p}</button>\`
+      ).join('') : '';
+    }
+
+    document.getElementById('listings-search').addEventListener('keyup', e => { if(e.key==='Enter') loadAllListings(); });
+
+    // USERS
+    let usersPage = 1;
+    async function loadUsers(page) {
+      usersPage = page || 1;
+      const container = document.getElementById('users-container');
+      const search = document.getElementById('users-search').value;
+      container.innerHTML = '<div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div></div>';
+      const res = await fetch(\`/api/admin/users?search=\${encodeURIComponent(search)}&page=\${usersPage}\`, { headers: authHeaders() });
+      const data = await res.json();
+      if (!data.users || data.users.length === 0) {
+        container.innerHTML = '<div class="text-center py-12 bg-white rounded-xl border border-gray-100"><p class="text-gray-500">No users found</p></div>';
+        return;
+      }
+      container.innerHTML = '<div class="bg-white rounded-xl border border-gray-100 overflow-hidden shadow-sm"><table class="w-full text-sm"><thead class="bg-gray-50 border-b border-gray-100"><tr><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">User</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden md:table-cell">Contact</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden lg:table-cell">Ads</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Status</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Actions</th></tr></thead><tbody>' +
+        data.users.map(u => \`
+          <tr class="border-b border-gray-50 hover:bg-gray-50">
+            <td class="px-4 py-3">
+              <div class="flex items-center gap-2">
+                <div class="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center text-blue-700 font-bold text-sm flex-shrink-0">\${u.name?.charAt(0)||'?'}</div>
+                <div>
+                  <p class="font-semibold text-gray-900 text-xs">\${u.name}</p>
+                  <p class="text-gray-400 text-xs">\${u.city || 'N/A'}</p>
+                </div>
+              </div>
+            </td>
+            <td class="px-4 py-3 hidden md:table-cell">
+              <p class="text-xs text-gray-600">\${u.email}</p>
+              <p class="text-xs text-gray-400">\${u.phone||'–'}</p>
+            </td>
+            <td class="px-4 py-3 hidden lg:table-cell text-xs">
+              <span class="font-semibold">\${u.total_ads||0}</span> total · <span class="text-green-600 font-semibold">\${u.active_ads||0}</span> active
+            </td>
+            <td class="px-4 py-3">
+              <div class="flex flex-col gap-1">
+                \${u.cnic_verified ? '<span class="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full">✅ CNIC</span>' : '<span class="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded-full">⏳ Unverified</span>'}
+                \${u.is_admin ? '<span class="text-xs bg-red-100 text-red-600 px-1.5 py-0.5 rounded-full mt-0.5">👑 Admin</span>' : ''}
+              </div>
+            </td>
+            <td class="px-4 py-3">
+              <div class="flex gap-1">
+                <button onclick="toggleVerify(\${u.id}, \${u.cnic_verified})" class="border text-xs px-2 py-1 rounded-lg \${u.cnic_verified?'border-gray-200 text-gray-500 hover:bg-gray-50':'border-green-200 text-green-600 hover:bg-green-50'}" title="\${u.cnic_verified?'Remove verification':'Verify CNIC'}">\${u.cnic_verified?'Unverify':'✅ Verify'}</button>
+              </div>
+            </td>
+          </tr>\`).join('') + '</tbody></table></div>';
+
+      const pag = document.getElementById('users-pagination');
+      pag.innerHTML = data.pages > 1 ? Array.from({length: data.pages}, (_,i) => i+1).map(p =>
+        \`<button onclick="loadUsers(\${p})" class="w-8 h-8 rounded-lg text-xs font-medium \${p===usersPage?'bg-blue-600 text-white':'bg-white border border-gray-200 text-gray-700 hover:bg-blue-50'}">\${p}</button>\`
+      ).join('') : '';
+    }
+
+    document.getElementById('users-search').addEventListener('keyup', e => { if(e.key==='Enter') loadUsers(); });
+
+    // SETTINGS
+    async function loadSettings() {
+      const container = document.getElementById('settings-container');
+      const res = await fetch('/api/admin/settings', { headers: authHeaders() });
+      const data = await res.json();
+      if (!data.settings) { container.innerHTML = '<p class="text-red-500 text-sm">Failed to load settings</p>'; return; }
+      container.innerHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' +
+        data.settings.map(s => \`
+          <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
+            <label class="block text-xs font-bold text-gray-600 mb-1.5">\${s.label}</label>
+            \${s.value.length > 80
+              ? \`<textarea id="setting-\${s.key}" rows="3" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none resize-none">\${s.value}</textarea>\`
+              : \`<input id="setting-\${s.key}" type="text" value="\${s.value.replace(/"/g,'&quot;')}" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">\`
+            }
+            <button onclick="saveSetting('\${s.key}')" class="mt-2 bg-green-600 text-white text-xs px-3 py-1.5 rounded-lg hover:bg-green-700 font-medium">Save</button>
+            <span id="setting-\${s.key}-status" class="ml-2 text-xs text-gray-400"></span>
+          </div>\`).join('') + '</div>';
+    }
+
+    async function saveSetting(key) {
+      const el = document.getElementById('setting-' + key);
+      const status = document.getElementById('setting-' + key + '-status');
+      const value = el.value || el.textContent;
+      status.textContent = 'Saving...';
+      status.className = 'ml-2 text-xs text-gray-400';
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT', headers: authHeaders(),
+        body: JSON.stringify({ key, value })
+      });
+      if (res.ok) { status.textContent = '✅ Saved!'; status.className = 'ml-2 text-xs text-green-600'; }
+      else { status.textContent = '❌ Failed'; status.className = 'ml-2 text-xs text-red-500'; }
+      setTimeout(() => { status.textContent = ''; }, 3000);
+    }
+
+    // APPROVE / REJECT ACTIONS
+    async function approveListing(id) {
+      const res = await fetch(\`/api/admin/listings/\${id}/approve\`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify({}) });
+      if (res.ok) { showToast('✅ Listing approved and published!', 'green'); loadOverview(); loadPendingListings(); if (!document.getElementById('tab-content-listings').classList.contains('hidden')) loadAllListings(); }
+      else showToast('❌ Failed to approve', 'red');
+    }
+
+    function openRejectModal(id) {
+      rejectListingId = id;
+      document.getElementById('rejectReason').value = '';
+      document.getElementById('rejectModal').classList.remove('hidden');
+    }
+    function closeRejectModal() { document.getElementById('rejectModal').classList.add('hidden'); rejectListingId = null; }
+
+    async function confirmReject() {
+      const reason = document.getElementById('rejectReason').value.trim();
+      if (!reason) { alert('Please enter a rejection reason.'); return; }
+      const res = await fetch(\`/api/admin/listings/\${rejectListingId}/reject\`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify({ reason }) });
+      if (res.ok) { closeRejectModal(); showToast('Listing rejected — seller will be notified.', 'red'); loadOverview(); loadPendingListings(); if (!document.getElementById('tab-content-listings').classList.contains('hidden')) loadAllListings(); }
+      else showToast('❌ Failed to reject', 'red');
+    }
+
+    // EDIT LISTING
+    function openEditModal(id, title, price, description, status, featured) {
+      document.getElementById('editListingId').value = id;
+      document.getElementById('editTitle').value = title;
+      document.getElementById('editPrice').value = price;
+      document.getElementById('editDescription').value = description;
+      document.getElementById('editStatus').value = status;
+      document.getElementById('editFeatured').value = featured;
+      document.getElementById('editModal').classList.remove('hidden');
+    }
+    function closeEditModal() { document.getElementById('editModal').classList.add('hidden'); }
+
+    async function confirmEdit() {
+      const id = document.getElementById('editListingId').value;
+      const body = {
+        title: document.getElementById('editTitle').value,
+        price: parseInt(document.getElementById('editPrice').value),
+        description: document.getElementById('editDescription').value,
+        status: document.getElementById('editStatus').value,
+        featured: parseInt(document.getElementById('editFeatured').value),
+      };
+      const res = await fetch(\`/api/admin/listings/\${id}\`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify(body) });
+      if (res.ok) { closeEditModal(); showToast('✅ Listing updated!', 'green'); loadAllListings(); loadOverview(); }
+      else showToast('❌ Failed to update listing', 'red');
+    }
+
+    // DELETE LISTING
+    async function deleteListing(id) {
+      if (!confirm('Delete this listing permanently? This cannot be undone.')) return;
+      const res = await fetch(\`/api/admin/listings/\${id}\`, { method: 'DELETE', headers: authHeaders() });
+      if (res.ok) { showToast('🗑 Listing deleted.', 'red'); loadAllListings(); loadOverview(); }
+      else showToast('❌ Failed to delete', 'red');
+    }
+
+    // VERIFY USER
+    async function toggleVerify(id, current) {
+      const res = await fetch(\`/api/admin/users/\${id}\`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify({ cnic_verified: !current }) });
+      if (res.ok) { showToast(current ? 'Verification removed' : '✅ User verified!', current ? 'red' : 'green'); loadUsers(usersPage); }
+      else showToast('❌ Failed', 'red');
+    }
+
+    // TOAST
+    function showToast(msg, color) {
+      const t = document.createElement('div');
+      const colors = { green: 'bg-green-600', red: 'bg-red-600', blue: 'bg-blue-600' };
+      t.className = \`fixed bottom-5 right-5 \${colors[color]||'bg-gray-800'} text-white px-5 py-3 rounded-xl shadow-lg text-sm font-medium z-50 transition-all\`;
+      t.textContent = msg;
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), 3000);
+    }
+
+    function adminLogout() {
+      fetch('/api/auth/logout', { method: 'POST', headers: authHeaders() });
+      localStorage.removeItem('bazaarpk_token');
+      localStorage.removeItem('bazaarpk_user');
+      window.location.href = '/login';
+    }
+
+    // Close modals on backdrop click
+    document.getElementById('rejectModal').addEventListener('click', e => { if(e.target===e.currentTarget) closeRejectModal(); });
+    document.getElementById('editModal').addEventListener('click', e => { if(e.target===e.currentTarget) closeEditModal(); });
+
+    checkAdminAuth();
+    </script>
   `))
 })
 
