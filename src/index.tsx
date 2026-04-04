@@ -96,7 +96,7 @@ app.get('/api/listings', async (c) => {
     const rows = await DB.prepare(`
       SELECT l.id, l.title, l.price, l.price_negotiable, l.category, l.city, l.area,
              l.condition, l.photos, l.views, l.saves, l.featured, l.created_at,
-             u.name as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
+             (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
       FROM listings l
       JOIN users u ON l.user_id = u.id
       ${where}
@@ -126,7 +126,7 @@ app.get('/api/listings/featured', async (c) => {
     const rows = await DB.prepare(`
       SELECT l.id, l.title, l.price, l.price_negotiable, l.category, l.city, l.area,
              l.condition, l.photos, l.views, l.saves, l.featured, l.created_at,
-             u.name as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
+             (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
       FROM listings l
       JOIN users u ON l.user_id = u.id
       WHERE l.status = 'active' AND l.featured = 1
@@ -160,10 +160,10 @@ app.get('/api/listings/:id', async (c) => {
     await DB.prepare(`UPDATE listings SET views = views + 1 WHERE id = ?`).bind(id).run()
 
     const row = await DB.prepare(`
-      SELECT l.*, u.name as seller_name, u.phone as seller_phone, u.city as seller_city,
-             u.cnic_verified as seller_verified, u.id as seller_id, u.created_at as member_since,
-             u.avatar as seller_avatar, u.total_ads as seller_total_ads,
-             u.rating as seller_rating, u.total_reviews as seller_reviews
+      SELECT l.*, (u.first_name || ' ' || u.last_name) as seller_name, u.phone as seller_phone, u.city as seller_city,
+             u.cnic_verified as seller_verified, u.id as seller_id, u.member_since,
+             u.avatar_url as seller_avatar, 0 as seller_total_ads,
+             NULL as seller_rating, 0 as seller_reviews
       FROM listings l
       JOIN users u ON l.user_id = u.id
       WHERE l.id = ? AND l.status = 'active'
@@ -209,8 +209,6 @@ app.post('/api/listings', async (c) => {
       JSON.stringify(photos || []), expiresAt
     ).run()
 
-    await DB.prepare(`UPDATE users SET total_ads = total_ads + 1 WHERE id = ?`)
-      .bind(user_id).run()
 
     return c.json({ id: result.meta.last_row_id, success: true }, 201)
   } catch (e: any) {
@@ -232,19 +230,22 @@ app.post('/api/auth/register', async (c) => {
 
     // Simple hash (in production use proper bcrypt via external API)
     const hash = btoa(password + 'bazaarpk_salt_2026')
+    const nameParts = name.trim().split(' ')
+    const firstName = nameParts[0]
+    const lastName = nameParts.slice(1).join(' ') || '.'
 
     const result = await DB.prepare(`
-      INSERT INTO users (name, email, phone, password_hash, city) VALUES (?, ?, ?, ?, ?)
-    `).bind(name, email, phone || '', hash, city || '').run()
+      INSERT INTO users (first_name, last_name, email, phone, password_hash, city) VALUES (?, ?, ?, ?, ?, ?)
+    `).bind(firstName, lastName, email, phone || '', hash, city || '').run()
 
     const userId = result.meta.last_row_id
-    const sessionId = crypto.randomUUID()
+    const token = crypto.randomUUID()
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
-    await DB.prepare(`INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)`)
-      .bind(sessionId, userId, expiresAt).run()
+    await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at) VALUES (?, ?, ?)`)
+      .bind(userId, token, expiresAt).run()
 
-    return c.json({ token: sessionId, user: { id: userId, name, email, city } }, 201)
+    return c.json({ token, user: { id: userId, name, email, city } }, 201)
   } catch (e: any) {
     console.error('POST /api/auth/register error:', e)
     return c.json({ error: 'Registration failed', detail: e?.message }, 500)
@@ -259,19 +260,19 @@ app.post('/api/auth/login', async (c) => {
 
     const hash = btoa(password + 'bazaarpk_salt_2026')
     const user = await DB.prepare(`
-      SELECT id, name, email, city, avatar, cnic_verified, is_admin, rating, total_reviews, total_ads
+      SELECT id, (first_name || ' ' || last_name) as name, email, city, avatar_url as avatar, cnic_verified
       FROM users WHERE email = ? AND password_hash = ?
     `).bind(email, hash).first<any>()
 
     if (!user) return c.json({ error: 'Invalid email or password' }, 401)
 
-    const sessionId = crypto.randomUUID()
+    const token = crypto.randomUUID()
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
-    await DB.prepare(`INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)`)
-      .bind(sessionId, user.id, expiresAt).run()
+    await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at) VALUES (?, ?, ?)`)
+      .bind(user.id, token, expiresAt).run()
 
-    return c.json({ token: sessionId, user })
+    return c.json({ token, user })
   } catch (e: any) {
     console.error('POST /api/auth/login error:', e)
     return c.json({ error: 'Login failed', detail: e?.message }, 500)
@@ -283,7 +284,7 @@ app.post('/api/auth/logout', async (c) => {
     const { DB } = c.env
     const auth = c.req.header('Authorization')
     const token = auth?.replace('Bearer ', '')
-    if (token) await DB.prepare(`DELETE FROM sessions WHERE id = ?`).bind(token).run()
+    if (token) await DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run()
     return c.json({ success: true })
   } catch {
     return c.json({ success: true })
@@ -300,13 +301,13 @@ app.get('/api/users/me', async (c) => {
     if (!token) return c.json({ error: 'Unauthorized' }, 401)
 
     const session = await DB.prepare(`
-      SELECT s.user_id FROM sessions s WHERE s.id = ? AND s.expires_at > datetime('now')
+      SELECT s.user_id FROM sessions s WHERE s.token = ? AND s.expires_at > datetime('now')
     `).bind(token).first<any>()
 
     if (!session) return c.json({ error: 'Session expired' }, 401)
 
     const user = await DB.prepare(`
-      SELECT id, name, email, phone, city, avatar, cnic_verified, is_admin, rating, total_reviews, total_ads, created_at
+      SELECT id, (first_name || ' ' || last_name) as name, email, phone, city, avatar_url as avatar, cnic_verified, created_at
       FROM users WHERE id = ?
     `).bind(session.user_id).first()
 
@@ -324,7 +325,7 @@ app.get('/api/users/:id', async (c) => {
     if (isNaN(id)) return c.json({ error: 'Invalid user ID' }, 400)
 
     const user = await DB.prepare(`
-      SELECT id, name, city, avatar, cnic_verified, rating, total_reviews, total_ads, created_at
+      SELECT id, (first_name || ' ' || last_name) as name, city, avatar_url as avatar, cnic_verified, created_at
       FROM users WHERE id = ?
     `).bind(id).first()
 
@@ -393,7 +394,7 @@ app.post('/api/messages', async (c) => {
     if (!token) return c.json({ error: 'Unauthorized' }, 401)
 
     const session = await DB.prepare(`
-      SELECT user_id FROM sessions WHERE id = ? AND expires_at > datetime('now')
+      SELECT user_id FROM sessions WHERE token = ? AND expires_at > datetime('now')
     `).bind(token).first<any>()
     if (!session) return c.json({ error: 'Session expired' }, 401)
 
@@ -417,13 +418,13 @@ app.get('/api/messages', async (c) => {
     if (!token) return c.json({ error: 'Unauthorized' }, 401)
 
     const session = await DB.prepare(`
-      SELECT user_id FROM sessions WHERE id = ? AND expires_at > datetime('now')
+      SELECT user_id FROM sessions WHERE token = ? AND expires_at > datetime('now')
     `).bind(token).first<any>()
     if (!session) return c.json({ error: 'Session expired' }, 401)
 
     const rows = await DB.prepare(`
       SELECT m.*, 
-             s.name as sender_name, s.avatar as sender_avatar,
+             (s.first_name || ' ' || s.last_name) as sender_name, s.avatar_url as sender_avatar,
              l.title as listing_title
       FROM messages m
       JOIN users s ON m.sender_id = s.id
@@ -564,7 +565,7 @@ app.get('/', async (c) => {
     const rows = await DB.prepare(`
       SELECT l.id, l.title, l.price, l.price_negotiable, l.category, l.city, l.area,
              l.condition, l.photos, l.views, l.saves, l.featured, l.created_at,
-             u.name as seller_name, u.cnic_verified as seller_verified
+             (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified
       FROM listings l JOIN users u ON l.user_id = u.id
       WHERE l.status = 'active'
       ORDER BY l.featured DESC, l.created_at DESC LIMIT 6
