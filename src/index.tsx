@@ -262,7 +262,7 @@ app.post('/api/auth/login', async (c) => {
 
     const hash = btoa(password + 'bazaarpk_salt_2026')
     const user = await DB.prepare(`
-      SELECT id, (first_name || ' ' || last_name) as name, email, city, avatar_url as avatar, cnic_verified
+      SELECT id, (first_name || ' ' || last_name) as name, email, city, avatar_url as avatar, cnic_verified, is_admin
       FROM users WHERE email = ? AND password_hash = ?
     `).bind(email, hash).first<any>()
 
@@ -309,7 +309,7 @@ app.get('/api/users/me', async (c) => {
     if (!session) return c.json({ error: 'Session expired' }, 401)
 
     const user = await DB.prepare(`
-      SELECT id, (first_name || ' ' || last_name) as name, email, phone, city, avatar_url as avatar, cnic_verified, created_at
+      SELECT id, (first_name || ' ' || last_name) as name, email, phone, city, avatar_url as avatar, cnic_verified, is_admin, created_at
       FROM users WHERE id = ?
     `).bind(session.user_id).first()
 
@@ -1788,8 +1788,16 @@ app.get('/admin', (c) => {
   return c.html(baseHtml('Admin Dashboard', `
     ${navHtml()}
     <div class="min-h-screen bg-gray-50">
+      <!-- Loading Spinner (shown while checking auth) -->
+      <div id="adminLoading" class="flex items-center justify-center min-h-screen">
+        <div class="text-center">
+          <div class="w-10 h-10 border-4 border-green-600 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
+          <p class="text-sm text-gray-500">Checking admin access...</p>
+        </div>
+      </div>
+
       <!-- Admin Auth Gate -->
-      <div id="adminAuthGate" class="hidden flex items-center justify-center min-h-screen">
+      <div id="adminAuthGate" style="display:none" class="flex items-center justify-center min-h-screen">
         <div class="text-center bg-white rounded-2xl p-10 shadow border border-gray-100 max-w-sm w-full mx-4">
           <div class="text-5xl mb-4">🔐</div>
           <h2 class="text-xl font-bold text-gray-900 mb-2">Admin Access Only</h2>
@@ -1799,7 +1807,7 @@ app.get('/admin', (c) => {
       </div>
 
       <!-- Admin Dashboard Content -->
-      <div id="adminContent" class="hidden">
+      <div id="adminContent" style="display:none">
         <!-- Top Bar -->
         <div class="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between sticky top-16 z-40">
           <div class="flex items-center gap-3">
@@ -1934,7 +1942,7 @@ app.get('/admin', (c) => {
     </div>
 
     <!-- Reject Modal -->
-    <div id="rejectModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+    <div id="rejectModal" style="display:none" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
       <div class="bg-white rounded-2xl p-6 w-full max-w-md shadow-2xl">
         <h3 class="font-bold text-gray-900 mb-3">❌ Reject Listing</h3>
         <p class="text-sm text-gray-500 mb-3">Please provide a reason — it will be shown to the seller.</p>
@@ -1947,7 +1955,7 @@ app.get('/admin', (c) => {
     </div>
 
     <!-- Edit Listing Modal -->
-    <div id="editModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+    <div id="editModal" style="display:none" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
       <div class="bg-white rounded-2xl p-6 w-full max-w-lg shadow-2xl max-h-[90vh] overflow-y-auto">
         <h3 class="font-bold text-gray-900 mb-4">✏️ Edit Listing</h3>
         <input type="hidden" id="editListingId">
@@ -1995,22 +2003,34 @@ app.get('/admin', (c) => {
     const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
     let rejectListingId = null;
 
+    function showGate(msg) {
+      document.getElementById('adminLoading').style.display = 'none';
+      document.getElementById('adminContent').style.display = 'none';
+      const gate = document.getElementById('adminAuthGate');
+      gate.style.display = 'flex';
+      if (msg) gate.querySelector('p').textContent = msg;
+    }
+    function showAdmin(name) {
+      document.getElementById('adminLoading').style.display = 'none';
+      document.getElementById('adminAuthGate').style.display = 'none';
+      document.getElementById('adminContent').style.display = 'block';
+      document.getElementById('adminWelcome').textContent = 'Logged in as ' + (name || 'Admin');
+    }
+
     // Auth check
     async function checkAdminAuth() {
-      if (!token) { document.getElementById('adminAuthGate').classList.remove('hidden'); return; }
+      if (!token) { showGate('You must be signed in as an administrator.'); return; }
       try {
         const res = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + token } });
+        if (!res.ok) throw new Error('Session expired');
         const data = await res.json();
-        if (!data.id || !data.cnic_verified === undefined) throw new Error('Not admin');
-        // Check admin via stats endpoint
-        const statsRes = await fetch('/api/admin/stats', { headers: { 'Authorization': 'Bearer ' + token } });
-        if (!statsRes.ok) { document.getElementById('adminAuthGate').classList.remove('hidden'); return; }
-        document.getElementById('adminContent').classList.remove('hidden');
-        document.getElementById('adminWelcome').textContent = 'Logged in as ' + (data.name || 'Admin');
+        if (!data.id) throw new Error('Not logged in');
+        if (!data.is_admin) { showGate('Your account does not have admin access.'); return; }
+        showAdmin(data.name);
         loadOverview();
         switchTab('overview');
       } catch(e) {
-        document.getElementById('adminAuthGate').classList.remove('hidden');
+        showGate(e.message || 'Authentication failed. Please sign in again.');
       }
     }
 
@@ -2292,9 +2312,9 @@ app.get('/admin', (c) => {
     function openRejectModal(id) {
       rejectListingId = id;
       document.getElementById('rejectReason').value = '';
-      document.getElementById('rejectModal').classList.remove('hidden');
+      document.getElementById('rejectModal').style.display = 'flex';
     }
-    function closeRejectModal() { document.getElementById('rejectModal').classList.add('hidden'); rejectListingId = null; }
+    function closeRejectModal() { document.getElementById('rejectModal').style.display = 'none'; rejectListingId = null; }
 
     async function confirmReject() {
       const reason = document.getElementById('rejectReason').value.trim();
@@ -2312,9 +2332,9 @@ app.get('/admin', (c) => {
       document.getElementById('editDescription').value = description;
       document.getElementById('editStatus').value = status;
       document.getElementById('editFeatured').value = featured;
-      document.getElementById('editModal').classList.remove('hidden');
+      document.getElementById('editModal').style.display = 'flex';
     }
-    function closeEditModal() { document.getElementById('editModal').classList.add('hidden'); }
+    function closeEditModal() { document.getElementById('editModal').style.display = 'none'; }
 
     async function confirmEdit() {
       const id = document.getElementById('editListingId').value;
