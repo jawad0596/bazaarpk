@@ -173,7 +173,7 @@ function generateTOTPSecret(): string {
 
 function getTOTPQRUrl(secret: string, email: string): string {
   const uri = `otpauth://totp/BazaarPK:${encodeURIComponent(email)}?secret=${secret}&issuer=BazaarPK&algorithm=SHA1&digits=6&period=30`
-  return `https://chart.googleapis.com/chart?chs=200x200&chld=M|0&cht=qr&chl=${encodeURIComponent(uri)}`
+  return `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(uri)}`
 }
 
 // ─── LOGIN AUDIT LOGGER ───────────────────────────────────────────────────────
@@ -739,6 +739,67 @@ app.get('/api/stats', async (c) => {
   }
 })
 
+// ─── API: SUPPORT CHAT ───────────────────────────────────────────────────────
+// Receives unresolved chat widget messages and emails them to support inbox
+app.post('/api/support/chat', async (c) => {
+  try {
+    const body = await c.req.json()
+    const { email, message, page } = body
+
+    if (!email || !message) return c.json({ error: 'Missing fields' }, 400)
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return c.json({ error: 'Invalid email' }, 400)
+    if (message.length > 2000) return c.json({ error: 'Message too long' }, 400)
+
+    const ip = c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For') || 'unknown'
+
+    // Send via Cloudflare Email Workers (mailto via MailChannels — free on CF Workers)
+    // Falls back gracefully if email is not configured
+    try {
+      await fetch('https://api.mailchannels.net/tx/v1/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: 'support@bazaarpk.com', name: 'BazaarPK Support' }] }],
+          from: { email: 'noreply@bazaarpk.com', name: 'BazaarPK Support Bot' },
+          reply_to: { email: email },
+          subject: `[Support] New unresolved chat from ${email}`,
+          content: [{
+            type: 'text/html',
+            value: `
+              <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
+                <div style="background:#16a34a;padding:20px;border-radius:8px 8px 0 0;">
+                  <h2 style="color:white;margin:0;">🤖 BazaarPK Support — Unresolved Chat</h2>
+                </div>
+                <div style="background:white;padding:24px;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 8px 8px;">
+                  <table style="width:100%;border-collapse:collapse;margin-bottom:20px;">
+                    <tr><td style="padding:8px 0;color:#6b7280;font-size:13px;width:120px;"><strong>From:</strong></td><td style="padding:8px 0;font-size:13px;"><a href="mailto:${email}">${email}</a></td></tr>
+                    <tr><td style="padding:8px 0;color:#6b7280;font-size:13px;"><strong>Page:</strong></td><td style="padding:8px 0;font-size:13px;">${page || '/'}</td></tr>
+                    <tr><td style="padding:8px 0;color:#6b7280;font-size:13px;"><strong>IP:</strong></td><td style="padding:8px 0;font-size:13px;">${ip}</td></tr>
+                    <tr><td style="padding:8px 0;color:#6b7280;font-size:13px;"><strong>Time:</strong></td><td style="padding:8px 0;font-size:13px;">${new Date().toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })} PKT</td></tr>
+                  </table>
+                  <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:16px;">
+                    <p style="margin:0 0 8px;color:#374151;font-weight:600;font-size:13px;">Issue Description:</p>
+                    <p style="margin:0;color:#111827;font-size:14px;line-height:1.6;white-space:pre-wrap;">${message.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</p>
+                  </div>
+                  <p style="margin-top:20px;font-size:12px;color:#9ca3af;">Reply directly to this email to respond to the user.</p>
+                </div>
+              </div>
+            `
+          }]
+        })
+      })
+    } catch (mailErr) {
+      // Email sending failed — still log it and return success to user
+      console.error('Support email send failed:', mailErr)
+    }
+
+    return c.json({ success: true })
+  } catch (e: any) {
+    console.error('POST /api/support/chat error:', e)
+    return c.json({ error: 'Failed to send support message' }, 500)
+  }
+})
+
 // ─── API: MESSAGES ───────────────────────────────────────────────────────────
 
 app.post('/api/messages', async (c) => {
@@ -1059,10 +1120,10 @@ const navHtml = (activePage = '') => `
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
           <span class="text-xs mt-0.5">My Ads</span>
         </a>
-        <a href="#" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-orange-500 hover:bg-gray-50 transition-colors">
+        <button onclick="toggleChat()" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-green-600 hover:bg-gray-50 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>
-          <span class="text-xs mt-0.5">Chat</span>
-        </a>
+          <span class="text-xs mt-0.5">Help</span>
+        </button>
         <button id="userMenuBtn" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-orange-500 hover:bg-gray-50 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
           <span class="text-xs mt-0.5" id="navUserLabel">Sign In</span>
@@ -1124,7 +1185,7 @@ const footerHtml = `
         <div class="flex items-center gap-3 mt-4">
           <span class="text-xs bg-green-900/50 text-green-400 px-2 py-1 rounded">SSL Secured</span>
           <span class="text-xs bg-green-900/50 text-green-400 px-2 py-1 rounded">Buyer Protected</span>
-          <span class="text-xs bg-green-900/50 text-green-400 px-2 py-1 rounded">SECP Registered</span>
+
         </div>
       </div>
       <div>
@@ -1180,6 +1241,224 @@ const baseHtml = (title: string, body: string, extraHead = '') => `<!DOCTYPE htm
 </head>
 <body class="bg-gray-50 text-gray-900">
 ${body}
+
+<!-- ═══ HELP CHAT WIDGET ══════════════════════════════════════════════════════ -->
+<div id="chatWidget" style="position:fixed;bottom:20px;right:20px;z-index:9999;font-family:'Inter',sans-serif;">
+  <!-- Toggle button -->
+  <button id="chatToggleBtn" onclick="toggleChat()" title="Help & Support"
+    style="width:56px;height:56px;border-radius:50%;background:linear-gradient(135deg,#16a34a,#15803d);color:white;border:none;cursor:pointer;box-shadow:0 4px 16px rgba(22,163,74,0.5);display:flex;align-items:center;justify-content:center;transition:transform 0.2s;"
+    onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'">
+    <svg id="chatIconOpen" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">
+      <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
+    </svg>
+    <svg id="chatIconClose" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" viewBox="0 0 24 24" style="display:none">
+      <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+    </svg>
+    <span id="chatUnreadBadge" style="display:none;position:absolute;top:2px;right:2px;width:14px;height:14px;background:#ef4444;border-radius:50%;font-size:9px;font-weight:700;color:white;align-items:center;justify-content:center;">1</span>
+  </button>
+
+  <!-- Chat panel -->
+  <div id="chatPanel" style="display:none;position:absolute;bottom:68px;right:0;width:340px;max-height:520px;background:white;border-radius:16px;box-shadow:0 8px 40px rgba(0,0,0,0.18);border:1px solid #e5e7eb;overflow:hidden;flex-direction:column;">
+    <!-- Header -->
+    <div style="background:linear-gradient(135deg,#16a34a,#15803d);padding:14px 16px;color:white;flex-shrink:0;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div style="width:36px;height:36px;background:rgba(255,255,255,0.2);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;">🤖</div>
+        <div>
+          <div style="font-weight:700;font-size:14px;">BazaarPK Support</div>
+          <div style="font-size:11px;opacity:0.85;display:flex;align-items:center;gap:4px;"><span style="width:7px;height:7px;background:#4ade80;border-radius:50%;display:inline-block;"></span>Online — Usually replies instantly</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Messages area -->
+    <div id="chatMessages" style="flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;max-height:310px;min-height:200px;">
+      <!-- JS fills this -->
+    </div>
+
+    <!-- Quick-reply chips -->
+    <div id="chatChips" style="padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px;border-top:1px solid #f3f4f6;background:#fafafa;flex-shrink:0;">
+    </div>
+
+    <!-- Input row -->
+    <div style="padding:10px 12px;border-top:1px solid #e5e7eb;display:flex;gap:8px;align-items:center;flex-shrink:0;">
+      <input id="chatInput" type="text" placeholder="Type your question…" maxlength="300"
+        style="flex:1;border:1px solid #d1d5db;border-radius:10px;padding:8px 12px;font-size:13px;outline:none;font-family:inherit;"
+        onkeydown="if(event.key==='Enter')sendChatMsg()" onfocus="this.style.borderColor='#16a34a'" onblur="this.style.borderColor='#d1d5db'">
+      <button onclick="sendChatMsg()" title="Send"
+        style="width:36px;height:36px;background:#16a34a;color:white;border:none;border-radius:10px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;"
+        onmouseover="this.style.background='#15803d'" onmouseout="this.style.background='#16a34a'">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var _chatOpen = false;
+  var _msgs = [];
+  var _resolved = false;
+  var _contactEmail = '';
+  var _waitingEmail = false;
+  var _waitingMsg = false;
+  var _pendingIssue = '';
+
+  var FAQ = [
+    { q: 'How do I post an ad?', a: 'Tap <strong>Post Ad</strong> in the navigation bar. Sign in or register first, then fill in the details and upload at least one photo. Your ad will appear in Browse after admin approval (within 24 hours).' },
+    { q: 'Why is my ad under review?', a: 'All new ads go through a quick review to ensure quality and safety. Approval typically takes up to 24 hours. You can track the status in your <a href="/dashboard" style="color:#16a34a;text-decoration:underline;">Dashboard</a> — look for the ⏳ Pending Review badge.' },
+    { q: 'How do I contact a seller?', a: 'Open any listing and tap the <strong>WhatsApp</strong> or <strong>Call</strong> button on the seller card. Make sure you are signed in.' },
+    { q: 'How do I delete or edit my ad?', a: 'Go to your <a href="/dashboard" style="color:#16a34a;text-decoration:underline;">Dashboard</a>, find the ad and click "Edit" or "Delete". If you need help, contact support.' },
+    { q: 'Is BazaarPK free to use?', a: 'Yes! Posting ads is completely free. You get 4 free ads per category per month. Premium featured listings will be available soon.' },
+    { q: 'How do I report a fraudulent ad?', a: 'On any listing page, tap the <strong>Report</strong> button at the bottom. Our team reviews reports within 2 business hours. Stay safe — never pay in advance without meeting in person.' },
+    { q: 'I forgot my password', a: 'Go to the <a href="/login" style="color:#16a34a;text-decoration:underline;">Login page</a> and click <strong>Forgot Password</strong>. A reset link will be sent to your registered email.' },
+    { q: 'How do I verify my account?', a: 'Account verification (CNIC-based KYC) is done from your <a href="/dashboard" style="color:#16a34a;text-decoration:underline;">Dashboard → Profile</a>. Verified sellers get a blue ✓ badge on their listings.' },
+    { q: 'Talk to a human / contact support', a: null },
+  ];
+
+  var CHIPS_INIT = ['Post an ad', 'Ad under review', 'Contact a seller', 'Delete/edit ad', 'Report fraud', 'Contact support'];
+
+  function botMsg(html) {
+    _msgs.push({ role:'bot', html: html });
+    renderMsgs();
+  }
+  function userMsg(text) {
+    _msgs.push({ role:'user', text: text });
+    renderMsgs();
+  }
+  function renderMsgs() {
+    var el = document.getElementById('chatMessages');
+    el.innerHTML = _msgs.map(function(m){
+      if (m.role === 'bot') return '<div style="display:flex;gap:8px;align-items:flex-start;"><div style="width:28px;height:28px;background:#dcfce7;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;">🤖</div><div style="background:#f3f4f6;border-radius:12px 12px 12px 3px;padding:9px 12px;font-size:13px;line-height:1.5;max-width:250px;color:#111827;">' + m.html + '</div></div>';
+      return '<div style="display:flex;justify-content:flex-end;"><div style="background:linear-gradient(135deg,#16a34a,#15803d);color:white;border-radius:12px 12px 3px 12px;padding:9px 12px;font-size:13px;line-height:1.5;max-width:240px;">' + escHtml(m.text) + '</div></div>';
+    }).join('');
+    el.scrollTop = el.scrollHeight;
+  }
+  function escHtml(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function setChips(arr) {
+    var el = document.getElementById('chatChips');
+    el.innerHTML = arr.map(function(c){ return '<button onclick="chipClick(this)" style="background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;font-size:11px;font-weight:600;padding:5px 10px;border-radius:20px;cursor:pointer;font-family:inherit;" onmouseover="this.style.background=\'#dcfce7\'" onmouseout="this.style.background=\'#f0fdf4\'">' + escHtml(c) + '</button>'; }).join('');
+  }
+  window.chipClick = function(btn) {
+    var txt = btn.textContent;
+    userMsg(txt);
+    document.getElementById('chatChips').innerHTML = '';
+    handleUserInput(txt);
+  };
+  window.sendChatMsg = function() {
+    var inp = document.getElementById('chatInput');
+    var txt = inp.value.trim();
+    if (!txt) return;
+    inp.value = '';
+    userMsg(txt);
+    document.getElementById('chatChips').innerHTML = '';
+    if (_waitingEmail) { handleEmailInput(txt); return; }
+    if (_waitingMsg) { handleSupportMsg(txt); return; }
+    handleUserInput(txt);
+  };
+
+  function handleUserInput(txt) {
+    var lower = txt.toLowerCase();
+    // Match FAQ
+    var matched = null;
+    var keywords = [
+      ['post','ad','listing','sell'], ['review','pending','approve','approval','24'],
+      ['contact','seller','buyer','call','whatsapp'], ['delete','edit','remove','modify'],
+      ['free','cost','price','fee'], ['report','fraud','scam','fake'],
+      ['forgot','password','reset','login'], ['verify','cnic','kyc','badge'],
+      ['human','support','help','email','talk','person']
+    ];
+    for (var i = 0; i < keywords.length; i++) {
+      if (keywords[i].some(function(k){ return lower.includes(k); })) { matched = i; break; }
+    }
+    if (matched !== null && matched < FAQ.length) {
+      var faq = FAQ[matched];
+      if (faq.a) {
+        setTimeout(function(){
+          botMsg(faq.a);
+          setTimeout(function(){
+            botMsg('Did that answer your question?');
+            setChips(['✅ Yes, thanks!', '❌ No, I need more help']);
+          }, 600);
+        }, 400);
+      } else {
+        startSupportFlow();
+      }
+    } else {
+      setTimeout(function(){
+        botMsg('I didn\'t quite understand that. Let me show you common topics:');
+        setChips(CHIPS_INIT);
+      }, 400);
+    }
+  }
+
+  function startSupportFlow() {
+    _waitingEmail = true; _waitingMsg = false; _pendingIssue = '';
+    setTimeout(function(){
+      botMsg('No problem! I\'ll connect you with our support team. 📧<br><br>Please enter your <strong>email address</strong> so we can get back to you:');
+      document.getElementById('chatInput').placeholder = 'Enter your email…';
+      document.getElementById('chatInput').focus();
+    }, 400);
+  }
+  function handleEmailInput(txt) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(txt)) {
+      botMsg('That doesn\'t look like a valid email. Please try again:');
+      return;
+    }
+    _contactEmail = txt;
+    _waitingEmail = false; _waitingMsg = true;
+    botMsg('Got it! Now please <strong>describe your issue</strong> in detail:');
+    document.getElementById('chatInput').placeholder = 'Describe your issue…';
+  }
+  function handleSupportMsg(txt) {
+    _pendingIssue = txt;
+    _waitingMsg = false;
+    document.getElementById('chatInput').placeholder = 'Type your question…';
+    botMsg('⏳ Sending your message to our support team…');
+    // Call API
+    fetch('/api/support/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: _contactEmail, message: _pendingIssue, page: window.location.pathname })
+    }).then(function(r){ return r.json(); }).then(function(d){
+      if (d.success) {
+        botMsg('✅ <strong>Message sent!</strong> Our team will reply to <strong>' + escHtml(_contactEmail) + '</strong> within 24 hours.<br><br>Is there anything else I can help you with?');
+        setChips(CHIPS_INIT);
+      } else {
+        botMsg('⚠️ Something went wrong. Please email us directly at <strong>support@bazaarpk.com</strong>');
+      }
+    }).catch(function(){
+      botMsg('⚠️ Network error. Please email us at <strong>support@bazaarpk.com</strong>');
+    });
+  }
+
+  window.toggleChat = function() {
+    _chatOpen = !_chatOpen;
+    var panel = document.getElementById('chatPanel');
+    var iconOpen = document.getElementById('chatIconOpen');
+    var iconClose = document.getElementById('chatIconClose');
+    var badge = document.getElementById('chatUnreadBadge');
+    panel.style.display = _chatOpen ? 'flex' : 'none';
+    iconOpen.style.display = _chatOpen ? 'none' : 'block';
+    iconClose.style.display = _chatOpen ? 'block' : 'none';
+    badge.style.display = 'none';
+    if (_chatOpen && _msgs.length === 0) {
+      // Welcome message
+      botMsg('👋 Hi! I\'m the BazaarPK support bot.<br><br>How can I help you today?');
+      setTimeout(function(){ setChips(CHIPS_INIT); }, 400);
+    }
+    if (_chatOpen) { setTimeout(function(){ document.getElementById('chatInput').focus(); }, 200); }
+  };
+
+  // Show badge after 4 seconds to attract attention
+  setTimeout(function(){
+    if (!_chatOpen) {
+      var b = document.getElementById('chatUnreadBadge');
+      b.style.display = 'flex';
+    }
+  }, 4000);
+})();
+</script>
+<!-- ═══ END CHAT WIDGET ══════════════════════════════════════════════════════ -->
 </body>
 </html>`
 
@@ -1303,7 +1582,7 @@ app.get('/', async (c) => {
               <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🔒 KYC Verified</span>
               <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🛡️ Buyer Protection</span>
               <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">✅ Free to Post</span>
-              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🏛️ SECP Registered</span>
+
             </div>
           </div>
 
@@ -1617,7 +1896,7 @@ app.get('/', async (c) => {
           <span class="flex items-center gap-1">✅ Buyer Guarantee</span>
           <span class="flex items-center gap-1">📞 24/7 Customer Support</span>
           <span class="flex items-center gap-1">↩️ Easy Return Policy</span>
-          <span class="flex items-center gap-1">🏛️ SECP Registered Company</span>
+
         </div>
       </div>
     </div>
@@ -3081,6 +3360,21 @@ app.post('/api/admin/revoke-sessions', async (c) => {
   }
 })
 
+// ─── 2FA: Status check (read-only, no secret regeneration) ──────────────────
+app.get('/api/admin/2fa/status', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const user = await DB.prepare(`SELECT email, totp_secret, totp_enabled FROM users WHERE id=?`)
+      .bind(admin.userId).first<any>()
+    if (!user) return c.json({ error: 'User not found' }, 404)
+    return c.json({ enabled: user.totp_enabled === 1, hasSecret: !!user.totp_secret })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
 // ─── 2FA: Generate TOTP secret & QR code for admin setup ─────────────────────
 app.post('/api/admin/2fa/setup', async (c) => {
   const admin = await requireAdmin(c)
@@ -3090,17 +3384,18 @@ app.post('/api/admin/2fa/setup', async (c) => {
     const user = await DB.prepare(`SELECT email, totp_secret, totp_enabled FROM users WHERE id=?`)
       .bind(admin.userId).first<any>()
     if (!user) return c.json({ error: 'User not found' }, 404)
+    if (user.totp_enabled) return c.json({ enabled: true, secret: user.totp_secret, qrUrl: getTOTPQRUrl(user.totp_secret, user.email) })
 
-    // Generate a fresh secret (or return existing unverified one)
-    const secret = user.totp_enabled ? user.totp_secret : generateTOTPSecret()
-    if (!user.totp_enabled) {
+    // Generate a fresh secret only if not already set
+    const secret = user.totp_secret || generateTOTPSecret()
+    if (!user.totp_secret) {
       await DB.prepare(`UPDATE users SET totp_secret=? WHERE id=?`).bind(secret, admin.userId).run()
     }
 
     return c.json({
       secret,
       qrUrl: getTOTPQRUrl(secret, user.email),
-      enabled: user.totp_enabled === 1
+      enabled: false
     })
   } catch (e: any) {
     return c.json({ error: e?.message }, 500)
@@ -4233,7 +4528,8 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
 
     async function load2FAStatus() {
       try {
-        const res = await fetch('/api/admin/2fa/setup', { method: 'POST', headers: authHeaders() });
+        // Use GET status endpoint — read-only, never regenerates the secret
+        const res = await fetch('/api/admin/2fa/status', { headers: authHeaders() });
         const data = await res.json();
         const badge = document.getElementById('twoFaBadge');
         const setupDiv = document.getElementById('twoFaSetup');
@@ -4248,13 +4544,9 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
           badge.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-yellow-100 text-yellow-700';
           setupDiv.classList.remove('hidden');
           disableDiv.classList.add('hidden');
-          if (data.secret) {
-            _twoFaSecret = data.secret;
-            document.getElementById('twoFaQR').src = data.qrUrl;
-            document.getElementById('twoFaSecret').textContent = data.secret;
-            document.getElementById('twoFaStep1').classList.add('hidden');
-            document.getElementById('twoFaStep2').classList.remove('hidden');
-          }
+          // Reset setup to step 1 — user must click "Set Up 2FA Now" to get QR
+          document.getElementById('twoFaStep1').classList.remove('hidden');
+          document.getElementById('twoFaStep2').classList.add('hidden');
         }
       } catch(e) {
         console.error('load2FAStatus error', e);
@@ -4262,15 +4554,32 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
     }
 
     async function start2FASetup() {
-      const res = await fetch('/api/admin/2fa/setup', { method: 'POST', headers: authHeaders() });
-      const data = await res.json();
-      if (!res.ok) { alert(data.error || 'Failed to start 2FA setup'); return; }
-      _twoFaSecret = data.secret;
-      document.getElementById('twoFaQR').src = data.qrUrl;
-      document.getElementById('twoFaSecret').textContent = data.secret;
-      document.getElementById('twoFaStep1').classList.add('hidden');
-      document.getElementById('twoFaStep2').classList.remove('hidden');
-      setTimeout(function(){ document.getElementById('twoFaConfirmCode').focus(); }, 100);
+      const btn = event.target;
+      btn.disabled = true; btn.textContent = '⏳ Generating…';
+      try {
+        const res = await fetch('/api/admin/2fa/setup', { method: 'POST', headers: authHeaders() });
+        const data = await res.json();
+        if (!res.ok) { alert(data.error || 'Failed to start 2FA setup'); btn.disabled = false; btn.textContent = '🔑 Set Up 2FA Now'; return; }
+        _twoFaSecret = data.secret;
+        // Use qrserver.com for reliable QR rendering
+        const qrImg = document.getElementById('twoFaQR');
+        qrImg.src = data.qrUrl;
+        qrImg.onerror = function() {
+          // Fallback: generate QR link as text
+          qrImg.style.display = 'none';
+          var fb = document.createElement('p');
+          fb.className = 'text-xs text-red-500 text-center';
+          fb.textContent = 'QR failed to load — use the secret key below to add manually.';
+          qrImg.parentNode.insertBefore(fb, qrImg.nextSibling);
+        };
+        document.getElementById('twoFaSecret').textContent = data.secret;
+        document.getElementById('twoFaStep1').classList.add('hidden');
+        document.getElementById('twoFaStep2').classList.remove('hidden');
+        setTimeout(function(){ document.getElementById('twoFaConfirmCode').focus(); }, 100);
+      } catch(e) {
+        alert('Network error. Please try again.');
+        btn.disabled = false; btn.textContent = '🔑 Set Up 2FA Now';
+      }
     }
 
     function copySecret() {
