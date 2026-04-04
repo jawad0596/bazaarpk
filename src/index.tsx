@@ -476,33 +476,44 @@ const navHtml = (activePage = '') => `
   </div>
 </div>
 <!-- Main nav -->
-<nav class="bg-white shadow-md sticky top-0 z-50" style="border-bottom:2px solid #f97316;">
+<nav class="bg-white shadow-md sticky top-0 z-50" style="border-bottom:2px solid #16a34a;">
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
     <div class="flex items-center gap-3 h-[68px]">
       <!-- Logo -->
       <a href="/" class="flex items-center gap-2.5 flex-shrink-0 group">
-        <!-- Icon: layered B+PK badge -->
-        <div class="relative flex-shrink-0" style="width:44px;height:44px;">
-          <!-- Outer ring -->
-          <div style="position:absolute;inset:0;border-radius:14px;background:linear-gradient(135deg,#1a237e 0%,#283593 50%,#e65100 100%);box-shadow:0 4px 14px rgba(230,81,0,0.35),0 1px 4px rgba(26,35,126,0.4);"></div>
-          <!-- Inner white ring -->
-          <div style="position:absolute;inset:3px;border-radius:11px;background:linear-gradient(135deg,#1e2f99 0%,#1a237e 100%);"></div>
-          <!-- SVG icon -->
-          <svg style="position:absolute;inset:0;width:100%;height:100%;padding:9px;" viewBox="0 0 24 24" fill="none">
-            <!-- Shopping bag body -->
-            <path d="M4 7h16l-1.5 11a2 2 0 01-2 1.8H7.5a2 2 0 01-2-1.8L4 7z" fill="white" opacity="0.95"/>
-            <!-- Bag handle -->
-            <path d="M9 7V5a3 3 0 016 0v2" stroke="#ff6b2b" stroke-width="2" stroke-linecap="round" fill="none"/>
-            <!-- Star on bag -->
-            <path d="M12 11l0.7 2h2l-1.6 1.2 0.6 2L12 15l-1.7 1.2 0.6-2L9.3 13h2z" fill="#ff6b2b"/>
-          </svg>
+        <!-- 4-quadrant shopping bag icon -->
+        <div class="relative flex-shrink-0" style="width:46px;height:50px;">
+          <!-- Bag handle arch -->
+          <div style="position:absolute;top:0;left:50%;transform:translateX(-50%);width:22px;height:11px;border:3px solid #16a34a;border-bottom:none;border-radius:11px 11px 0 0;background:transparent;z-index:2;"></div>
+          <!-- Bag body -->
+          <div style="position:absolute;bottom:0;left:0;right:0;height:40px;border-radius:7px;overflow:hidden;box-shadow:0 3px 10px rgba(0,0,0,0.18);border:2px solid rgba(255,255,255,0.6);">
+            <!-- Top-left: green + B letter -->
+            <div style="position:absolute;top:0;left:0;width:50%;height:50%;background:#16a34a;display:flex;align-items:center;justify-content:center;">
+              <span style="color:white;font-size:13px;font-weight:900;font-family:system-ui,sans-serif;line-height:1;">B</span>
+            </div>
+            <!-- Top-right: green + house icon -->
+            <div style="position:absolute;top:0;right:0;width:50%;height:50%;background:#15803d;display:flex;align-items:center;justify-content:center;">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="white"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+            </div>
+            <!-- Bottom-left: green + car icon -->
+            <div style="position:absolute;bottom:0;left:0;width:50%;height:50%;background:#15803d;display:flex;align-items:center;justify-content:center;">
+              <svg width="12" height="10" viewBox="0 0 24 24" fill="white"><path d="M5 17H3a2 2 0 01-2-2V9a2 2 0 012-2h14l3 5v5a2 2 0 01-2 2h-2M5 17a2 2 0 100 4 2 2 0 000-4zm12 0a2 2 0 100 4 2 2 0 000-4z"/></svg>
+            </div>
+            <!-- Bottom-right: orange + shirt icon -->
+            <div style="position:absolute;bottom:0;right:0;width:50%;height:50%;background:#ea580c;display:flex;align-items:center;justify-content:center;">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="white"><path d="M9 3H5a2 2 0 00-2 2v4m6-6h10a2 2 0 012 2v4M9 3l-3 3 3 3M15 3l3 3-3 3M3 9h18v12a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/></svg>
+            </div>
+            <!-- Center divider lines -->
+            <div style="position:absolute;top:0;bottom:0;left:50%;width:1.5px;background:rgba(255,255,255,0.5);"></div>
+            <div style="position:absolute;left:0;right:0;top:50%;height:1.5px;background:rgba(255,255,255,0.5);"></div>
+          </div>
         </div>
         <!-- Text -->
         <div class="leading-none">
           <div class="flex items-baseline gap-0">
-            <span style="font-size:20px;font-weight:900;letter-spacing:-0.5px;color:#1a237e;font-family:system-ui,sans-serif;">Bazaar</span><span style="font-size:20px;font-weight:900;letter-spacing:-0.5px;color:#e65100;font-family:system-ui,sans-serif;">PK</span><span style="font-size:12px;font-weight:500;color:#9ca3af;letter-spacing:0px;font-family:system-ui,sans-serif;">.com</span>
+            <span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#166534;font-family:system-ui,sans-serif;">Bazaar</span><span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#ea580c;font-family:system-ui,sans-serif;">PK</span><span style="font-size:11px;font-weight:500;color:#9ca3af;font-family:system-ui,sans-serif;">.com</span>
           </div>
-          <div style="font-size:9px;font-weight:700;letter-spacing:2px;color:#6b7280;text-transform:uppercase;margin-top:1px;">BUY • SELL • TRADE</div>
+          <div style="font-size:9px;font-weight:700;letter-spacing:2px;color:#6b7280;text-transform:uppercase;margin-top:1px;">Buy • Sell • Anything!</div>
         </div>
       </a>
       <!-- Divider -->
@@ -516,9 +527,9 @@ const navHtml = (activePage = '') => `
       </div>
       <!-- Search bar -->
       <div class="flex-1 flex">
-        <div class="flex w-full rounded-xl overflow-hidden shadow-sm" style="border:2px solid #e65100;">
+        <div class="flex w-full rounded-xl overflow-hidden shadow-sm" style="border:2px solid #16a34a;">
           <input id="navSearch" type="text" placeholder="Search mobiles, cars, property, electronics..." class="flex-1 px-4 py-2.5 text-sm text-gray-700 outline-none bg-white" onkeydown="if(event.key==='Enter'){window.location.href='/listings?search='+encodeURIComponent(this.value)}">
-          <button onclick="window.location.href='/listings?search='+encodeURIComponent(document.getElementById('navSearch').value)" style="background:linear-gradient(135deg,#f97316,#e65100);min-width:48px;" class="hover:opacity-90 px-5 text-white transition-opacity flex items-center justify-center">
+          <button onclick="window.location.href='/listings?search='+encodeURIComponent(document.getElementById('navSearch').value)" style="background:linear-gradient(135deg,#16a34a,#15803d);min-width:48px;" class="hover:opacity-90 px-5 text-white transition-opacity flex items-center justify-center">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/></svg>
           </button>
         </div>
@@ -547,7 +558,7 @@ const navHtml = (activePage = '') => `
         </button>
       </div>
       <!-- Post Ad CTA -->
-      <a href="/post-ad" style="background:linear-gradient(135deg,#f97316,#e65100);box-shadow:0 4px 12px rgba(230,81,0,0.35);" class="flex-shrink-0 flex items-center gap-1.5 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-all hover:opacity-90 hover:shadow-lg">
+      <a href="/post-ad" style="background:linear-gradient(135deg,#f97316,#ea580c);box-shadow:0 4px 12px rgba(234,88,12,0.35);" class="flex-shrink-0 flex items-center gap-1.5 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-all hover:opacity-90 hover:shadow-lg">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
         Post Ad
       </a>
@@ -579,21 +590,23 @@ const footerHtml = `
     <div class="grid grid-cols-1 md:grid-cols-4 gap-8 mb-8">
       <div class="col-span-1 md:col-span-2">
         <div class="flex items-center gap-2.5 mb-3">
-          <!-- Footer logo icon -->
-          <div class="relative flex-shrink-0" style="width:40px;height:40px;">
-            <div style="position:absolute;inset:0;border-radius:12px;background:linear-gradient(135deg,#1a237e 0%,#283593 50%,#e65100 100%);box-shadow:0 3px 10px rgba(0,0,0,0.4);"></div>
-            <div style="position:absolute;inset:3px;border-radius:9px;background:linear-gradient(135deg,#1e2f99 0%,#1a237e 100%);"></div>
-            <svg style="position:absolute;inset:0;width:100%;height:100%;padding:8px;" viewBox="0 0 24 24" fill="none">
-              <path d="M4 7h16l-1.5 11a2 2 0 01-2 1.8H7.5a2 2 0 01-2-1.8L4 7z" fill="white" opacity="0.95"/>
-              <path d="M9 7V5a3 3 0 016 0v2" stroke="#ff6b2b" stroke-width="2" stroke-linecap="round" fill="none"/>
-              <path d="M12 11l0.7 2h2l-1.6 1.2 0.6 2L12 15l-1.7 1.2 0.6-2L9.3 13h2z" fill="#ff6b2b"/>
-            </svg>
+          <!-- Footer 4-quadrant logo -->
+          <div class="relative flex-shrink-0" style="width:42px;height:46px;">
+            <div style="position:absolute;top:0;left:50%;transform:translateX(-50%);width:20px;height:10px;border:3px solid #16a34a;border-bottom:none;border-radius:10px 10px 0 0;background:transparent;z-index:2;"></div>
+            <div style="position:absolute;bottom:0;left:0;right:0;height:36px;border-radius:6px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.3);border:1.5px solid rgba(255,255,255,0.2);">
+              <div style="position:absolute;top:0;left:0;width:50%;height:50%;background:#16a34a;display:flex;align-items:center;justify-content:center;"><span style="color:white;font-size:12px;font-weight:900;font-family:system-ui,sans-serif;">B</span></div>
+              <div style="position:absolute;top:0;right:0;width:50%;height:50%;background:#15803d;display:flex;align-items:center;justify-content:center;"><svg width="10" height="10" viewBox="0 0 24 24" fill="white"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg></div>
+              <div style="position:absolute;bottom:0;left:0;width:50%;height:50%;background:#15803d;display:flex;align-items:center;justify-content:center;"><svg width="11" height="9" viewBox="0 0 24 24" fill="white"><path d="M5 17H3a2 2 0 01-2-2V9a2 2 0 012-2h14l3 5v5a2 2 0 01-2 2h-2M5 17a2 2 0 100 4 2 2 0 000-4zm12 0a2 2 0 100 4 2 2 0 000-4z"/></svg></div>
+              <div style="position:absolute;bottom:0;right:0;width:50%;height:50%;background:#ea580c;display:flex;align-items:center;justify-content:center;"><svg width="10" height="10" viewBox="0 0 24 24" fill="white"><path d="M9 3H5a2 2 0 00-2 2v4m6-6h10a2 2 0 012 2v4M9 3l-3 3 3 3M15 3l3 3-3 3M3 9h18v12a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/></svg></div>
+              <div style="position:absolute;top:0;bottom:0;left:50%;width:1.5px;background:rgba(255,255,255,0.4);"></div>
+              <div style="position:absolute;left:0;right:0;top:50%;height:1.5px;background:rgba(255,255,255,0.4);"></div>
+            </div>
           </div>
           <div class="leading-none">
             <div class="flex items-baseline gap-0">
-              <span style="font-size:18px;font-weight:900;letter-spacing:-0.5px;color:#ffffff;font-family:system-ui,sans-serif;">Bazaar</span><span style="font-size:18px;font-weight:900;letter-spacing:-0.5px;color:#fb923c;font-family:system-ui,sans-serif;">PK</span><span style="font-size:11px;font-weight:500;color:#6b7280;letter-spacing:0px;font-family:system-ui,sans-serif;">.com</span>
+              <span style="font-size:18px;font-weight:900;letter-spacing:-0.5px;color:#ffffff;font-family:system-ui,sans-serif;">Bazaar</span><span style="font-size:18px;font-weight:900;letter-spacing:-0.5px;color:#fb923c;font-family:system-ui,sans-serif;">PK</span><span style="font-size:11px;font-weight:500;color:#6b7280;font-family:system-ui,sans-serif;">.com</span>
             </div>
-            <div style="font-size:9px;font-weight:700;letter-spacing:2px;color:#6b7280;text-transform:uppercase;margin-top:1px;">BUY • SELL • TRADE</div>
+            <div style="font-size:9px;font-weight:700;letter-spacing:2px;color:#6b7280;text-transform:uppercase;margin-top:1px;">BUY • SELL • ANYTHING!</div>
           </div>
         </div>
         <p class="text-sm leading-relaxed max-w-sm">Pakistan's safest and most trusted online marketplace. Buy, sell and discover amazing deals near you.</p>
@@ -712,69 +725,194 @@ app.get('/', async (c) => {
   return c.html(baseHtml('Home – Buy & Sell in Pakistan', `
     ${navHtml()}
 
-    <!-- Hero Section -->
-    <section style="background: linear-gradient(135deg, #1a237e 0%, #283593 20%, #4527a0 40%, #6a1b9a 60%, #c62828 85%, #e64a19 100%);" class="text-white relative overflow-hidden">
-      <!-- Decorative glow -->
-      <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(ellipse at 80% 50%, rgba(255,100,30,0.35) 0%, transparent 60%);"></div>
-      <div class="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
-        <div class="flex flex-col lg:flex-row items-center gap-10">
-          <!-- Left: content -->
-          <div class="flex-1 text-center lg:text-left">
-            <div class="inline-flex items-center gap-2 bg-white/15 backdrop-blur-sm border border-white/20 rounded-full px-4 py-1.5 text-sm font-medium mb-6">
-              <span class="w-2 h-2 bg-green-400 rounded-full animate-pulse"></span>
-              Pakistan's Newest Trusted Marketplace
+    <!-- Hero Banner – green gradient, BazaarPK style -->
+    <section style="background:linear-gradient(110deg,#064e3b 0%,#065f46 15%,#047857 30%,#059669 50%,#16a34a 70%,#4ade80 90%,#86efac 100%);position:relative;overflow:hidden;" class="text-white">
+      <!-- Subtle radial glow behind text -->
+      <div style="position:absolute;top:-40%;left:5%;width:55%;height:200%;background:radial-gradient(ellipse,rgba(255,255,255,0.12) 0%,transparent 65%);pointer-events:none;"></div>
+      <!-- Angular geometric overlay (like the uploaded design) -->
+      <div style="position:absolute;top:0;right:0;width:45%;height:100%;background:linear-gradient(135deg,transparent 0%,rgba(134,239,172,0.18) 50%,rgba(74,222,128,0.25) 100%);pointer-events:none;"></div>
+      <!-- Diagonal polygon accent -->
+      <div style="position:absolute;bottom:0;left:20%;width:60%;height:100%;background:linear-gradient(160deg,transparent 40%,rgba(255,255,255,0.04) 100%);pointer-events:none;"></div>
+
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="flex items-center" style="min-height:160px;padding:28px 0;">
+
+          <!-- LEFT: Big logo + brand text + tagline -->
+          <div class="flex items-center gap-5 flex-shrink-0 z-10" style="min-width:320px;">
+            <!-- Large 4-quadrant icon -->
+            <div class="relative flex-shrink-0" style="width:80px;height:86px;filter:drop-shadow(0 6px 18px rgba(0,0,0,0.35));">
+              <!-- Handle -->
+              <div style="position:absolute;top:0;left:50%;transform:translateX(-50%);width:38px;height:19px;border:5px solid rgba(255,255,255,0.9);border-bottom:none;border-radius:19px 19px 0 0;background:transparent;z-index:2;"></div>
+              <!-- Body -->
+              <div style="position:absolute;bottom:0;left:0;right:0;height:68px;border-radius:12px;overflow:hidden;border:2.5px solid rgba(255,255,255,0.75);">
+                <!-- TL: dark green + B -->
+                <div style="position:absolute;top:0;left:0;width:50%;height:50%;background:#15803d;display:flex;align-items:center;justify-content:center;">
+                  <span style="color:white;font-size:22px;font-weight:900;font-family:Georgia,serif;line-height:1;text-shadow:0 1px 3px rgba(0,0,0,0.3);">B</span>
+                </div>
+                <!-- TR: medium green + house -->
+                <div style="position:absolute;top:0;right:0;width:50%;height:50%;background:#16a34a;display:flex;align-items:center;justify-content:center;">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="white"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+                </div>
+                <!-- BL: medium green + car -->
+                <div style="position:absolute;bottom:0;left:0;width:50%;height:50%;background:#16a34a;display:flex;align-items:center;justify-content:center;">
+                  <svg width="22" height="16" viewBox="0 0 24 24" fill="white"><path d="M5 17H3a2 2 0 01-2-2V9a2 2 0 012-2h14l3 5v5a2 2 0 01-2 2h-2M5 17a2 2 0 100 4 2 2 0 000-4zm12 0a2 2 0 100 4 2 2 0 000-4z"/></svg>
+                </div>
+                <!-- BR: orange + shirt -->
+                <div style="position:absolute;bottom:0;right:0;width:50%;height:50%;background:#ea580c;display:flex;align-items:center;justify-content:center;">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="white"><path d="M9 3H5a2 2 0 00-2 2v4m6-6h10a2 2 0 012 2v4M9 3l-3 3 3 3M15 3l3 3-3 3M3 9h18v12a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/></svg>
+                </div>
+                <!-- Dividers -->
+                <div style="position:absolute;top:0;bottom:0;left:50%;width:2px;background:rgba(255,255,255,0.5);"></div>
+                <div style="position:absolute;left:0;right:0;top:50%;height:2px;background:rgba(255,255,255,0.5);"></div>
+              </div>
             </div>
-            <h1 class="text-4xl sm:text-5xl lg:text-6xl font-extrabold leading-tight mb-5">
-              Pakistan's<br>
-              <span style="color:#ff6b2b;" class="drop-shadow-lg">Smartest</span><br>
-              Marketplace
-            </h1>
-            <p class="text-lg text-blue-100 max-w-lg mb-8 leading-relaxed">Buy, sell and discover amazing deals near you. Verified sellers, AI-powered search, and 100% buyer protection – all in one place.</p>
-            <div class="flex flex-col sm:flex-row gap-3 justify-center lg:justify-start">
-              <a href="/listings" class="flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-bold px-7 py-3.5 rounded-xl transition-all shadow-xl hover:shadow-orange-500/30">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/></svg>
-                Explore Listings
-              </a>
-              <a href="/post-ad" class="flex items-center justify-center gap-2 bg-white/15 hover:bg-white/25 text-white font-bold px-7 py-3.5 rounded-xl transition-all border border-white/30 backdrop-blur-sm">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-                + Post Free Ad
-              </a>
-            </div>
-            <div class="flex flex-wrap justify-center lg:justify-start gap-5 mt-7 text-sm text-blue-100">
-              <span class="flex items-center gap-1.5"><span class="text-green-400 font-bold">✓</span> Free to Post</span>
-              <span class="flex items-center gap-1.5"><span class="text-green-400 font-bold">✓</span> Verified Sellers</span>
-              <span class="flex items-center gap-1.5"><span class="text-green-400 font-bold">✓</span> Escrow Protection</span>
+            <!-- Brand name + tagline -->
+            <div style="filter:drop-shadow(0 2px 8px rgba(0,0,0,0.25));">
+              <div class="flex items-baseline gap-0 leading-none">
+                <span style="font-size:46px;font-weight:900;color:#ffffff;font-family:system-ui,sans-serif;letter-spacing:-1px;line-height:1;">Bazaar</span><span style="font-size:46px;font-weight:900;color:#f97316;font-family:system-ui,sans-serif;letter-spacing:-1px;line-height:1;">PK</span>
+              </div>
+              <div style="font-size:16px;font-weight:600;color:rgba(255,255,255,0.92);letter-spacing:0.5px;margin-top:4px;">Buy • Sell • Anything!</div>
+              <!-- CTA buttons below tagline -->
+              <div class="flex gap-3 mt-4">
+                <a href="/listings" style="background:rgba(255,255,255,0.95);color:#15803d;font-weight:700;font-size:13px;padding:8px 20px;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:6px;box-shadow:0 2px 10px rgba(0,0,0,0.2);">
+                  <svg style="width:14px;height:14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/></svg>
+                  Browse Ads
+                </a>
+                <a href="/post-ad" style="background:#f97316;color:white;font-weight:700;font-size:13px;padding:8px 20px;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:6px;box-shadow:0 2px 10px rgba(249,115,22,0.4);">
+                  <svg style="width:14px;height:14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+                  Post Free Ad
+                </a>
+              </div>
             </div>
           </div>
-          <!-- Right: feature cards 2x2 grid -->
-          <div class="grid grid-cols-2 gap-4 flex-shrink-0 w-full max-w-xs lg:max-w-sm">
-            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
-              <div class="text-3xl mb-2">🏷️</div>
-              <div class="text-2xl font-extrabold">Free</div>
-              <div class="text-xs text-blue-200 mt-1">To Post Ads</div>
-            </div>
-            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
-              <div class="text-3xl mb-2">👤</div>
-              <div class="text-2xl font-extrabold">CNIC</div>
-              <div class="text-xs text-blue-200 mt-1">Verified Sellers</div>
-            </div>
-            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
-              <div class="text-3xl mb-2">🛡️</div>
-              <div class="text-2xl font-extrabold">100%</div>
-              <div class="text-xs text-blue-200 mt-1">Buyer Protection</div>
-            </div>
-            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
-              <div class="text-3xl mb-2">⭐</div>
-              <div class="text-2xl font-extrabold">4 Free</div>
-              <div class="text-xs text-blue-200 mt-1">Ads Per Category/Month</div>
+
+          <!-- CENTER spacer with trust pills -->
+          <div class="hidden lg:flex flex-1 flex-col items-center justify-center gap-2 z-10 px-6">
+            <div class="flex flex-wrap justify-center gap-2">
+              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🔒 KYC Verified</span>
+              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🛡️ Buyer Protection</span>
+              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">✅ Free to Post</span>
+              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🏛️ SECP Registered</span>
             </div>
           </div>
+
+          <!-- RIGHT: Product illustrations in SVG (car, house, phone, watch) -->
+          <div class="hidden md:flex items-end justify-end gap-2 flex-shrink-0 z-10" style="height:140px;min-width:340px;">
+            <!-- Red Car SVG -->
+            <div style="filter:drop-shadow(0 8px 16px rgba(0,0,0,0.3));transform:translateY(8px);">
+              <svg width="130" height="75" viewBox="0 0 200 115" fill="none">
+                <!-- Car body -->
+                <rect x="10" y="55" width="180" height="42" rx="8" fill="#dc2626"/>
+                <!-- Car roof/cabin -->
+                <path d="M45 55 Q55 20 80 18 L130 18 Q155 20 162 55Z" fill="#b91c1c"/>
+                <!-- Windows -->
+                <path d="M52 52 Q58 28 78 26 L105 26 Q108 28 108 52Z" fill="#bfdbfe" opacity="0.9"/>
+                <path d="M115 52 Q116 28 130 26 L148 26 Q155 30 156 52Z" fill="#bfdbfe" opacity="0.9"/>
+                <!-- Wheels -->
+                <circle cx="50" cy="97" r="18" fill="#1f2937"/>
+                <circle cx="50" cy="97" r="10" fill="#6b7280"/>
+                <circle cx="50" cy="97" r="4" fill="#d1d5db"/>
+                <circle cx="152" cy="97" r="18" fill="#1f2937"/>
+                <circle cx="152" cy="97" r="10" fill="#6b7280"/>
+                <circle cx="152" cy="97" r="4" fill="#d1d5db"/>
+                <!-- Headlight -->
+                <ellipse cx="185" cy="68" rx="8" ry="5" fill="#fef08a" opacity="0.9"/>
+                <!-- Grill -->
+                <rect x="178" y="72" width="14" height="3" rx="1" fill="#9ca3af"/>
+              </svg>
+            </div>
+            <!-- House SVG -->
+            <div style="filter:drop-shadow(0 8px 16px rgba(0,0,0,0.3));transform:translateY(0px);">
+              <svg width="90" height="105" viewBox="0 0 120 140" fill="none">
+                <!-- Roof -->
+                <polygon points="10,65 60,10 110,65" fill="#c2410c"/>
+                <polygon points="15,65 60,15 105,65" fill="#ea580c"/>
+                <!-- House body -->
+                <rect x="15" y="63" width="90" height="77" rx="2" fill="#fef3c7"/>
+                <!-- Door -->
+                <rect x="45" y="100" width="30" height="40" rx="3" fill="#92400e"/>
+                <circle cx="72" cy="122" r="2.5" fill="#fbbf24"/>
+                <!-- Windows -->
+                <rect x="20" y="75" width="25" height="22" rx="2" fill="#bfdbfe"/>
+                <line x1="32.5" y1="75" x2="32.5" y2="97" stroke="white" stroke-width="1.5"/>
+                <line x1="20" y1="86" x2="45" y2="86" stroke="white" stroke-width="1.5"/>
+                <rect x="75" y="75" width="25" height="22" rx="2" fill="#bfdbfe"/>
+                <line x1="87.5" y1="75" x2="87.5" y2="97" stroke="white" stroke-width="1.5"/>
+                <line x1="75" y1="86" x2="100" y2="86" stroke="white" stroke-width="1.5"/>
+                <!-- For Sale sign -->
+                <rect x="93" y="108" width="24" height="16" rx="2" fill="white" stroke="#16a34a" stroke-width="1.5"/>
+                <text x="105" y="118" text-anchor="middle" font-size="5.5" fill="#16a34a" font-weight="bold">FOR</text>
+                <text x="105" y="123" text-anchor="middle" font-size="5.5" fill="#16a34a" font-weight="bold">SALE</text>
+                <line x1="105" y1="124" x2="105" y2="135" stroke="#6b7280" stroke-width="1.5"/>
+              </svg>
+            </div>
+            <!-- Smartphone SVG -->
+            <div style="filter:drop-shadow(0 8px 20px rgba(0,0,0,0.35));transform:translateY(-5px);">
+              <svg width="55" height="110" viewBox="0 0 70 140" fill="none">
+                <!-- Phone body -->
+                <rect x="2" y="2" width="66" height="136" rx="10" fill="#1f2937"/>
+                <rect x="5" y="5" width="60" height="130" rx="8" fill="#111827"/>
+                <!-- Screen -->
+                <rect x="8" y="18" width="54" height="95" rx="4" fill="#1e40af"/>
+                <!-- Screen content (app grid) -->
+                <rect x="13" y="25" width="12" height="12" rx="3" fill="#3b82f6" opacity="0.8"/>
+                <rect x="30" y="25" width="12" height="12" rx="3" fill="#10b981" opacity="0.8"/>
+                <rect x="47" y="25" width="12" height="12" rx="3" fill="#f59e0b" opacity="0.8"/>
+                <rect x="13" y="42" width="12" height="12" rx="3" fill="#ef4444" opacity="0.8"/>
+                <rect x="30" y="42" width="12" height="12" rx="3" fill="#8b5cf6" opacity="0.8"/>
+                <rect x="47" y="42" width="12" height="12" rx="3" fill="#06b6d4" opacity="0.8"/>
+                <!-- BazaarPK text on screen -->
+                <rect x="10" y="62" width="50" height="20" rx="3" fill="rgba(255,255,255,0.1)"/>
+                <text x="35" y="75" text-anchor="middle" font-size="7" fill="#4ade80" font-weight="bold">BazaarPK</text>
+                <!-- Camera -->
+                <circle cx="35" cy="11" r="3" fill="#374151"/>
+                <circle cx="35" cy="11" r="1.5" fill="#4b5563"/>
+                <!-- Home button bar -->
+                <rect x="25" y="122" width="20" height="3" rx="1.5" fill="#374151"/>
+              </svg>
+            </div>
+            <!-- Wristwatch SVG -->
+            <div style="filter:drop-shadow(0 8px 16px rgba(0,0,0,0.3));transform:translateY(4px);">
+              <svg width="70" height="105" viewBox="0 0 90 130" fill="none">
+                <!-- Strap top -->
+                <rect x="30" y="2" width="30" height="28" rx="4" fill="#374151"/>
+                <rect x="33" y="5" width="24" height="3" rx="1" fill="#4b5563"/>
+                <rect x="33" y="11" width="24" height="3" rx="1" fill="#4b5563"/>
+                <rect x="33" y="17" width="24" height="3" rx="1" fill="#4b5563"/>
+                <!-- Watch case -->
+                <circle cx="45" cy="65" r="32" fill="#374151"/>
+                <circle cx="45" cy="65" r="29" fill="#111827"/>
+                <circle cx="45" cy="65" r="26" fill="#1f2937"/>
+                <!-- Watch face -->
+                <circle cx="45" cy="65" r="22" fill="#f8fafc"/>
+                <!-- Hour markers -->
+                <rect x="44" y="45" width="2" height="5" rx="1" fill="#374151"/>
+                <rect x="44" y="82" width="2" height="5" rx="1" fill="#374151"/>
+                <rect x="27" y="64" width="5" height="2" rx="1" fill="#374151"/>
+                <rect x="63" y="64" width="5" height="2" rx="1" fill="#374151"/>
+                <!-- Hour hand -->
+                <line x1="45" y1="65" x2="45" y2="52" stroke="#111827" stroke-width="2.5" stroke-linecap="round"/>
+                <!-- Minute hand -->
+                <line x1="45" y1="65" x2="57" y2="62" stroke="#111827" stroke-width="2" stroke-linecap="round"/>
+                <!-- Center dot -->
+                <circle cx="45" cy="65" r="2.5" fill="#dc2626"/>
+                <!-- Crown -->
+                <rect x="75" y="62" width="8" height="6" rx="2" fill="#6b7280"/>
+                <!-- Strap bottom -->
+                <rect x="30" y="98" width="30" height="28" rx="4" fill="#374151"/>
+                <rect x="33" y="102" width="24" height="3" rx="1" fill="#4b5563"/>
+                <rect x="33" y="108" width="24" height="3" rx="1" fill="#4b5563"/>
+                <rect x="33" y="114" width="24" height="3" rx="1" fill="#4b5563"/>
+              </svg>
+            </div>
+          </div>
+
         </div>
       </div>
       <!-- Wave divider -->
-      <div class="relative h-8 overflow-hidden" style="margin-top:-1px">
-        <svg viewBox="0 0 1440 40" preserveAspectRatio="none" class="absolute bottom-0 w-full h-full" style="fill:#f9fafb">
-          <path d="M0,40 C360,0 1080,40 1440,10 L1440,40 Z"/>
+      <div style="margin-top:-1px;line-height:0;">
+        <svg viewBox="0 0 1440 50" preserveAspectRatio="none" style="display:block;width:100%;height:32px;fill:#f9fafb;">
+          <path d="M0,50 C240,0 480,40 720,20 C960,0 1200,45 1440,15 L1440,50 Z"/>
         </svg>
       </div>
     </section>
