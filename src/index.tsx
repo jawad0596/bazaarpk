@@ -2254,53 +2254,50 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
     async function loadPendingListings() {
       const container = document.getElementById('pending-listings-container');
       container.innerHTML = '<div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-orange-400 border-t-transparent rounded-full animate-spin"></div></div>';
-      const res = await fetch('/api/admin/listings?filter=pending&page=1', { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.items || data.items.length === 0) {
-        container.innerHTML = '<div class="text-center py-16 bg-white rounded-xl border border-gray-100"><p class="text-4xl mb-3">🎉</p><p class="text-gray-600 font-semibold">No listings pending review</p><p class="text-gray-400 text-sm mt-1">All listings have been reviewed!</p></div>';
-        return;
-      }
-      container.innerHTML = data.items.map(l => \`
-        <div class="bg-white rounded-xl border-2 border-orange-100 p-5 mb-4 shadow-sm">
-          <div class="flex flex-col lg:flex-row gap-5">
-            <!-- Photos -->
-            <div class="flex gap-2 flex-shrink-0">
-              \${l.photos && l.photos.length > 0
-                ? l.photos.slice(0,4).map((p,i) => \`<img src="\${p}" class="w-20 h-20 object-cover rounded-lg border border-gray-200" alt="Photo \${i+1}">\`).join('')
-                : '<div class="w-20 h-20 bg-gray-100 rounded-lg flex items-center justify-center text-3xl">📦</div>'}
-            </div>
-            <!-- Details -->
-            <div class="flex-1">
-              <div class="flex items-start justify-between gap-2 mb-2">
-                <div>
-                  <h3 class="font-bold text-gray-900">\${l.title}</h3>
-                  <div class="flex flex-wrap gap-2 mt-1 text-xs text-gray-500">
-                    <span class="bg-gray-100 px-2 py-0.5 rounded">\${l.category}</span>
-                    <span class="bg-gray-100 px-2 py-0.5 rounded">📍 \${l.city}</span>
-                    <span class="bg-gray-100 px-2 py-0.5 rounded">\${l.condition}</span>
-                    <span class="bg-green-50 text-green-700 px-2 py-0.5 rounded font-semibold">\${formatPrice(l.price)}</span>
+      try {
+        const res = await fetch('/api/admin/listings?filter=pending&page=1', { headers: authHeaders() });
+        const data = await res.json();
+        if (!data.items || data.items.length === 0) {
+          container.innerHTML = '<div class="text-center py-16 bg-white rounded-xl border border-gray-100"><p class="text-4xl mb-3">🎉</p><p class="text-gray-600 font-semibold">No listings pending review</p><p class="text-gray-400 text-sm mt-1">All listings have been reviewed!</p></div>';
+          return;
+        }
+        container.innerHTML = data.items.map(l => \`
+          <div class="bg-white rounded-xl border-2 border-orange-100 p-5 mb-4 shadow-sm">
+            <div class="flex flex-col lg:flex-row gap-5">
+              <div class="flex gap-2 flex-shrink-0">
+                \${l.photos && l.photos.length > 0
+                  ? l.photos.slice(0,4).map((p,i) => '<img src="'+p+'" class="w-20 h-20 object-cover rounded-lg border border-gray-200" alt="Photo '+(i+1)+'">').join('')
+                  : '<div class="w-20 h-20 bg-gray-100 rounded-lg flex items-center justify-center text-3xl">📦</div>'}
+              </div>
+              <div class="flex-1">
+                <div class="flex items-start justify-between gap-2 mb-2">
+                  <div>
+                    <h3 class="font-bold text-gray-900">\${l.title}</h3>
+                    <div class="flex flex-wrap gap-2 mt-1 text-xs text-gray-500">
+                      <span class="bg-gray-100 px-2 py-0.5 rounded">\${l.category}</span>
+                      <span class="bg-gray-100 px-2 py-0.5 rounded">📍 \${l.city}</span>
+                      <span class="bg-green-50 text-green-700 px-2 py-0.5 rounded font-semibold">\${formatPrice(l.price)}</span>
+                    </div>
                   </div>
+                  \${statusBadge(l.status, l.photo_status)}
                 </div>
-                \${statusBadge(l.status, l.photo_status)}
-              </div>
-              <div class="flex items-center gap-2 mb-3 text-sm">
-                <div class="w-7 h-7 bg-blue-100 rounded-full flex items-center justify-center text-blue-700 font-bold text-xs">\${l.seller_name?.charAt(0)}</div>
-                <div>
+                <div class="flex items-center gap-2 mb-3 text-sm">
+                  <div class="w-7 h-7 bg-blue-100 rounded-full flex items-center justify-center text-blue-700 font-bold text-xs">\${(l.seller_name||'?').charAt(0)}</div>
                   <span class="font-medium text-gray-800">\${l.seller_name}</span>
-                  <span class="text-gray-400 mx-1">·</span>
-                  <span class="text-gray-500 text-xs">\${l.seller_email}</span>
-                  \${l.seller_verified ? '<span class="ml-1 text-xs text-green-600">✅ CNIC</span>' : '<span class="ml-1 text-xs text-gray-400">⏳ Unverified</span>'}
+                  <span class="text-gray-400">·</span>
+                  <span class="text-gray-500 text-xs">\${l.seller_email||''}</span>
                 </div>
-              </div>
-              <div class="flex flex-wrap gap-2">
-                <button onclick="approveListing(\${l.id})" class="bg-green-600 text-white text-sm px-4 py-2 rounded-xl hover:bg-green-700 font-semibold flex items-center gap-1.5">✅ Approve & Publish</button>
-                <button onclick="openRejectModal(\${l.id})" class="bg-red-500 text-white text-sm px-4 py-2 rounded-xl hover:bg-red-600 font-semibold flex items-center gap-1.5">❌ Reject</button>
-                <a href="/listings/\${l.id}" target="_blank" class="border border-gray-200 text-gray-700 text-sm px-4 py-2 rounded-xl hover:bg-gray-50 font-medium">👁 View</a>
-                <button onclick="openEditModal(\${l.id}, \`\${l.title.replace(/\`/g,'')}\`, \${l.price}, \`\${(l.description||'').replace(/\`/g,'')}\`, '\${l.status}', \${l.featured?1:0})" class="border border-blue-200 text-blue-700 text-sm px-4 py-2 rounded-xl hover:bg-blue-50 font-medium">✏️ Edit</button>
+                <div class="flex flex-wrap gap-2">
+                  <button onclick="approveListing(\${l.id})" class="bg-green-600 text-white text-sm px-4 py-2 rounded-xl hover:bg-green-700 font-semibold">✅ Approve</button>
+                  <button onclick="openRejectModal(\${l.id})" class="bg-red-500 text-white text-sm px-4 py-2 rounded-xl hover:bg-red-600 font-semibold">❌ Reject</button>
+                  <a href="/listings/\${l.id}" target="_blank" class="border border-gray-200 text-gray-700 text-sm px-4 py-2 rounded-xl hover:bg-gray-50 font-medium">👁 View</a>
+                </div>
               </div>
             </div>
-          </div>
-        </div>\`).join('');
+          </div>\`).join('');
+      } catch(e) {
+        container.innerHTML = '<p class="text-red-500 text-center py-8">Error loading listings: ' + e.message + '</p>';
+      }
     }
 
     // ALL LISTINGS
@@ -2311,58 +2308,52 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
       const filter = document.getElementById('listings-filter').value;
       const search = document.getElementById('listings-search').value;
       container.innerHTML = '<div class="flex items-center justify-center py-12"><div class="w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin"></div></div>';
-      const res = await fetch(\`/api/admin/listings?filter=\${filter}&search=\${encodeURIComponent(search)}&page=\${allListingsPage}\`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.items || data.items.length === 0) {
-        container.innerHTML = '<div class="text-center py-12 bg-white rounded-xl border border-gray-100"><p class="text-gray-500">No listings found</p></div>';
-        document.getElementById('listings-pagination').innerHTML = '';
-        return;
+      try {
+        const res = await fetch('/api/admin/listings?filter='+encodeURIComponent(filter)+'&search='+encodeURIComponent(search)+'&page='+allListingsPage, { headers: authHeaders() });
+        const data = await res.json();
+        if (!data.items || data.items.length === 0) {
+          container.innerHTML = '<div class="text-center py-12 bg-white rounded-xl border border-gray-100"><p class="text-gray-500">No listings found</p></div>';
+          document.getElementById('listings-pagination').innerHTML = '';
+          return;
+        }
+        container.innerHTML = '<div class="bg-white rounded-xl border border-gray-100 overflow-hidden shadow-sm"><table class="w-full text-sm"><thead class="bg-gray-50 border-b border-gray-100"><tr><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Listing</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden md:table-cell">Seller</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden lg:table-cell">Price</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Status</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Actions</th></tr></thead><tbody>' +
+          data.items.map(l => {
+            const photoImg = (l.photos && l.photos[0]) ? '<img src="'+l.photos[0]+'" class="w-full h-full object-cover">' : '📦';
+            const approveBtn = l.photo_status === 'pending_review' ?
+              '<button onclick="approveListing('+l.id+')" class="bg-green-600 text-white text-xs px-2 py-1 rounded-lg hover:bg-green-700" title="Approve">✓</button>' +
+              '<button onclick="openRejectModal('+l.id+')" class="bg-red-500 text-white text-xs px-2 py-1 rounded-lg hover:bg-red-600" title="Reject">✕</button>' : '';
+            const featuredBadge = l.featured ? '<span class="ml-1 text-xs bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded-full">⭐</span>' : '';
+            return '<tr class="border-b border-gray-50 hover:bg-gray-50">' +
+              '<td class="px-4 py-3"><div class="flex items-center gap-2"><div class="w-9 h-9 bg-gray-100 rounded-lg flex items-center justify-center text-base flex-shrink-0 overflow-hidden">'+photoImg+'</div><div class="min-w-0"><p class="font-medium text-gray-900 truncate max-w-[180px]">'+l.title+'</p><p class="text-xs text-gray-400">'+l.category+' · '+l.city+'</p></div></div></td>' +
+              '<td class="px-4 py-3 hidden md:table-cell"><p class="font-medium text-gray-700 text-xs">'+(l.seller_name||'')+'</p><p class="text-gray-400 text-xs">'+(l.seller_email||'')+'</p></td>' +
+              '<td class="px-4 py-3 hidden lg:table-cell"><span class="font-semibold text-green-700">'+formatPrice(l.price)+'</span></td>' +
+              '<td class="px-4 py-3">'+statusBadge(l.status, l.photo_status)+featuredBadge+'</td>' +
+              '<td class="px-4 py-3"><div class="flex gap-1">'+approveBtn+
+                '<button class="edit-btn border border-blue-200 text-blue-700 text-xs px-2 py-1 rounded-lg hover:bg-blue-50" title="Edit" data-id="'+l.id+'" data-title="'+encodeURIComponent(l.title||'')+'" data-price="'+l.price+'" data-desc="'+encodeURIComponent(l.description||'')+'" data-status="'+l.status+'" data-featured="'+(l.featured?1:0)+'">✏️</button>' +
+                '<button onclick="deleteListing('+l.id+')" class="border border-red-200 text-red-500 text-xs px-2 py-1 rounded-lg hover:bg-red-50" title="Delete">🗑</button>' +
+              '</div></td></tr>';
+          }).join('') + '</tbody></table></div>';
+        const pag = document.getElementById('listings-pagination');
+        pag.innerHTML = data.pages > 1 ? Array.from({length: data.pages}, (_,i) => i+1).map(p =>
+          '<button onclick="loadAllListings('+p+')" class="w-8 h-8 rounded-lg text-xs font-medium '+(p===allListingsPage?'bg-green-600 text-white':'bg-white border border-gray-200 text-gray-700 hover:bg-green-50')+'">'+p+'</button>'
+        ).join('') : '';
+      } catch(e) {
+        container.innerHTML = '<p class="text-red-500 text-center py-8">Error: ' + e.message + '</p>';
       }
-      container.innerHTML = '<div class="bg-white rounded-xl border border-gray-100 overflow-hidden shadow-sm"><table class="w-full text-sm"><thead class="bg-gray-50 border-b border-gray-100"><tr><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Listing</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden md:table-cell">Seller</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden lg:table-cell">Price</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Status</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Actions</th></tr></thead><tbody>' +
-        data.items.map(l => \`
-          <tr class="border-b border-gray-50 hover:bg-gray-50">
-            <td class="px-4 py-3">
-              <div class="flex items-center gap-2">
-                <div class="w-9 h-9 bg-gray-100 rounded-lg flex items-center justify-center text-base flex-shrink-0 overflow-hidden">
-                  \${l.photos && l.photos[0] ? \`<img src="\${l.photos[0]}" class="w-full h-full object-cover">\` : '📦'}
-                </div>
-                <div class="min-w-0">
-                  <p class="font-medium text-gray-900 truncate max-w-[180px]">\${l.title}</p>
-                  <p class="text-xs text-gray-400">\${l.category} · \${l.city}</p>
-                </div>
-              </div>
-            </td>
-            <td class="px-4 py-3 hidden md:table-cell">
-              <p class="font-medium text-gray-700 text-xs">\${l.seller_name}</p>
-              <p class="text-gray-400 text-xs">\${l.seller_email}</p>
-            </td>
-            <td class="px-4 py-3 hidden lg:table-cell">
-              <span class="font-semibold text-green-700">\${formatPrice(l.price)}</span>
-            </td>
-            <td class="px-4 py-3">
-              \${statusBadge(l.status, l.photo_status)}
-              \${l.featured ? '<span class="ml-1 text-xs bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded-full">⭐</span>' : ''}
-            </td>
-            <td class="px-4 py-3">
-              <div class="flex gap-1">
-                \${l.photo_status === 'pending_review' ? \`
-                  <button onclick="approveListing(\${l.id})" class="bg-green-600 text-white text-xs px-2 py-1 rounded-lg hover:bg-green-700" title="Approve">✓</button>
-                  <button onclick="openRejectModal(\${l.id})" class="bg-red-500 text-white text-xs px-2 py-1 rounded-lg hover:bg-red-600" title="Reject">✕</button>
-                \` : ''}
-                <button onclick="openEditModal(\${l.id}, \`\${l.title.replace(/\`/g,'')}\`, \${l.price}, \`\${(l.description||'').replace(/\`/g,'')}\`, '\${l.status}', \${l.featured?1:0})" class="border border-blue-200 text-blue-700 text-xs px-2 py-1 rounded-lg hover:bg-blue-50" title="Edit">✏️</button>
-                <button onclick="deleteListing(\${l.id})" class="border border-red-200 text-red-500 text-xs px-2 py-1 rounded-lg hover:bg-red-50" title="Delete">🗑</button>
-              </div>
-            </td>
-          </tr>\`).join('') + '</tbody></table></div>';
-
-      // Pagination
-      const pag = document.getElementById('listings-pagination');
-      pag.innerHTML = data.pages > 1 ? Array.from({length: data.pages}, (_,i) => i+1).map(p =>
-        \`<button onclick="loadAllListings(\${p})" class="w-8 h-8 rounded-lg text-xs font-medium \${p===allListingsPage?'bg-green-600 text-white':'bg-white border border-gray-200 text-gray-700 hover:bg-green-50'}">\${p}</button>\`
-      ).join('') : '';
     }
 
     document.getElementById('listings-search').addEventListener('keyup', e => { if(e.key==='Enter') loadAllListings(); });
+    document.getElementById('all-listings-container').addEventListener('click', function(e) {
+      const btn = e.target.closest('.edit-btn');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      const title = decodeURIComponent(btn.dataset.title || '');
+      const price = btn.dataset.price;
+      const desc = decodeURIComponent(btn.dataset.desc || '');
+      const status = btn.dataset.status;
+      const featured = btn.dataset.featured;
+      openEditModal(id, title, price, desc, status, featured);
+    });
 
     // USERS
     let usersPage = 1;
