@@ -339,13 +339,94 @@ app.get('/api/listings/:id', async (c) => {
   }
 })
 
+// ─── API: PHOTO UPLOAD ───────────────────────────────────────────────────────
+// POST /api/photos/upload — accepts multipart/form-data with image file
+// Returns { id, url } where url = /api/photos/:id
+app.post('/api/photos/upload', async (c) => {
+  try {
+    const { DB } = c.env
+
+    // Auth check
+    const auth = c.req.header('Authorization')
+    const token = auth?.replace('Bearer ', '').trim()
+    if (!token) return c.json({ error: 'Unauthorized' }, 401)
+    const session = await DB.prepare(
+      `SELECT user_id FROM sessions WHERE token=? AND expires_at > datetime('now')`
+    ).bind(token).first<any>()
+    if (!session) return c.json({ error: 'Session expired' }, 401)
+
+    // Parse multipart form
+    const formData = await c.req.formData()
+    const file = formData.get('photo') as File | null
+    const uploadToken = formData.get('upload_token') as string | null
+
+    if (!file) return c.json({ error: 'No photo file provided' }, 400)
+
+    // Validate mime type
+    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp']
+    const mime = file.type || 'image/jpeg'
+    if (!allowed.includes(mime)) {
+      return c.json({ error: 'Only JPEG, PNG and WebP images are allowed' }, 400)
+    }
+
+    // 5 MB max
+    if (file.size > 5 * 1024 * 1024) {
+      return c.json({ error: 'Image too large. Maximum size is 5 MB.' }, 400)
+    }
+
+    // Convert to base64
+    const arrayBuffer = await file.arrayBuffer()
+    const bytes = new Uint8Array(arrayBuffer)
+    let binary = ''
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+    const base64 = btoa(binary)
+
+    const photoId = crypto.randomUUID()
+    await DB.prepare(
+      `INSERT INTO listing_photos (id, upload_token, mime_type, data, size_bytes)
+       VALUES (?, ?, ?, ?, ?)`
+    ).bind(photoId, uploadToken || null, mime, base64, file.size).run()
+
+    return c.json({ id: photoId, url: `/api/photos/${photoId}` })
+  } catch (e: any) {
+    console.error('POST /api/photos/upload error:', e)
+    return c.json({ error: 'Upload failed', detail: e?.message }, 500)
+  }
+})
+
+// GET /api/photos/:id — serve the stored image
+app.get('/api/photos/:id', async (c) => {
+  try {
+    const { DB } = c.env
+    const id = c.req.param('id')
+    const row = await DB.prepare(
+      `SELECT mime_type, data FROM listing_photos WHERE id=?`
+    ).bind(id).first<any>()
+    if (!row) return c.json({ error: 'Not found' }, 404)
+
+    // Convert base64 back to binary
+    const binaryStr = atob(row.data)
+    const bytes = new Uint8Array(binaryStr.length)
+    for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i)
+
+    return new Response(bytes.buffer, {
+      headers: {
+        'Content-Type': row.mime_type,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      }
+    })
+  } catch (e: any) {
+    return c.json({ error: 'Failed to serve photo' }, 500)
+  }
+})
+
 // POST /api/listings
 app.post('/api/listings', async (c) => {
   try {
     const { DB } = c.env
     const body = await c.req.json()
     const { title, description, price, price_negotiable, category, sub_category,
-            condition, city, area, photos, user_id } = body
+            condition, city, area, photo_ids, upload_token, photos: legacyPhotos, user_id } = body
 
     // ── Input sanitization ──
     const safeTitle = sanitize(title, 150)
@@ -363,17 +444,32 @@ app.post('/api/listings', async (c) => {
       return c.json({ error: 'Invalid city' }, 400)
     }
 
-    // ENFORCE: Photos are required — ads without photos are not accepted
-    if (!photos || photos.length === 0) {
-      return c.json({ error: 'At least one photo is required. Ads without photos will not be posted.' }, 400)
-    }
+    // ── Resolve photos: new upload IDs take priority over legacy URLs ──
+    let finalPhotoUrls: string[] = []
 
-    // ── Validate photo URLs — must be https:// image links ──
-    const validPhotos = (Array.isArray(photos) ? photos : []).filter((u: any) =>
-      typeof u === 'string' && isValidImageUrl(u)
-    ).slice(0, 10) // max 10 photos
-    if (validPhotos.length === 0) {
-      return c.json({ error: 'Please provide at least one valid https:// image URL.' }, 400)
+    if (photo_ids && photo_ids.length > 0) {
+      // Verify IDs exist and link them to this listing (after insert)
+      const placeholders = photo_ids.map(() => '?').join(',')
+      const rows = await DB.prepare(
+        `SELECT id FROM listing_photos WHERE id IN (${placeholders})`
+      ).bind(...photo_ids).all()
+      const validIds: string[] = (rows.results || []).map((r: any) => r.id)
+      if (validIds.length === 0) {
+        return c.json({ error: 'No valid photos found. Please re-upload your photos.' }, 400)
+      }
+      finalPhotoUrls = validIds.map((id: string) => `/api/photos/${id}`)
+    } else if (upload_token) {
+      // Photos uploaded with temp token
+      const rows = await DB.prepare(
+        `SELECT id FROM listing_photos WHERE upload_token=? ORDER BY created_at`
+      ).bind(upload_token).all()
+      const validIds: string[] = (rows.results || []).map((r: any) => r.id)
+      if (validIds.length === 0) {
+        return c.json({ error: 'No photos found for this upload session. Please re-upload.' }, 400)
+      }
+      finalPhotoUrls = validIds.map((id: string) => `/api/photos/${id}`)
+    } else {
+      return c.json({ error: 'At least one photo is required.' }, 400)
     }
 
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
@@ -385,13 +481,24 @@ app.post('/api/listings', async (c) => {
     `).bind(
       user_id, safeTitle, safeDesc, safePrice, price_negotiable ? 1 : 0,
       category, sub_category || null, condition || 'used', city, safeArea,
-      JSON.stringify(validPhotos), expiresAt,
+      JSON.stringify(finalPhotoUrls), expiresAt,
       'pending_review',
       'pending'
     ).run()
 
+    const listingId = result.meta.last_row_id
 
-    return c.json({ id: result.meta.last_row_id, success: true }, 201)
+    // Link uploaded photos to the new listing
+    const idsToLink = photo_ids || []
+    if (idsToLink.length > 0) {
+      for (const pid of idsToLink) {
+        await DB.prepare(`UPDATE listing_photos SET listing_id=? WHERE id=?`).bind(listingId, pid).run()
+      }
+    } else if (upload_token) {
+      await DB.prepare(`UPDATE listing_photos SET listing_id=? WHERE upload_token=?`).bind(listingId, upload_token).run()
+    }
+
+    return c.json({ id: listingId, success: true }, 201)
   } catch (e: any) {
     console.error('POST /api/listings error:', e)
     return c.json({ error: 'Failed to create listing', detail: e?.message }, 500)
@@ -1051,7 +1158,7 @@ const baseHtml = (title: string, body: string, extraHead = '') => `<!DOCTYPE htm
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <style>body { font-family: 'Inter', sans-serif; } .line-clamp-2 { display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden; }</style>
+  <style>body { font-family: 'Inter', sans-serif; } .line-clamp-2 { display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden; } @keyframes spin { to { transform: rotate(360deg); } }</style>
   ${extraHead}
 </head>
 <body class="bg-gray-50 text-gray-900">
@@ -2172,30 +2279,39 @@ app.get('/post-ad', (c) => {
             </div>
           </div>
 
-          <!-- PHOTOS - REQUIRED -->
-          <div class="border-2 border-dashed border-orange-300 bg-orange-50 rounded-xl p-5">
-            <div class="flex items-center gap-2 mb-2">
+          <!-- PHOTOS - Direct File Upload -->
+          <div id="photoSection" class="border-2 border-dashed border-green-300 bg-green-50 rounded-xl p-5 transition-colors">
+            <div class="flex items-center gap-2 mb-1">
               <span class="text-lg">📸</span>
-              <label class="block text-sm font-bold text-orange-700">Photos * <span class="font-normal text-orange-500">(Required – minimum 1 photo)</span></label>
+              <label class="block text-sm font-bold text-green-800">Photos <span class="text-red-500">*</span> <span class="font-normal text-green-700">(min 1, max 6 · JPEG/PNG/WebP · max 5 MB each)</span></label>
             </div>
-            <p class="text-xs text-orange-600 mb-4 bg-orange-100 border border-orange-200 rounded-lg px-3 py-2">
-              ⚠️ <strong>Ads without photos will NOT be approved.</strong> Photos help buyers see what you're selling and increase your chances of a quick sale.
+            <p class="text-xs text-green-700 mb-4 bg-green-100 border border-green-200 rounded-lg px-3 py-2">
+              📷 <strong>Upload photos directly</strong> from your device. Clear photos get more responses and are approved faster.
             </p>
-            <div class="space-y-3">
-              <p class="text-xs font-semibold text-gray-600">Add photo URLs (paste image links from Google Drive, Imgur, etc.):</p>
-              <div id="photoInputs">
-                <div class="flex gap-2 mb-2">
-                  <input type="url" class="photo-url flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-orange-400 outline-none" placeholder="https://i.imgur.com/your-image.jpg">
-                  <button type="button" onclick="previewPhoto(this)" class="bg-orange-100 text-orange-700 px-3 py-2 rounded-lg text-xs font-medium hover:bg-orange-200">Preview</button>
-                </div>
+            <div id="dropZone"
+              class="border-2 border-dashed border-green-300 rounded-xl p-6 text-center cursor-pointer hover:bg-green-100 hover:border-green-500 transition-all"
+              onclick="document.getElementById('photoFileInput').click()"
+              ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)">
+              <div class="flex flex-col items-center gap-2 pointer-events-none">
+                <svg class="w-10 h-10 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                </svg>
+                <p class="text-sm font-semibold text-green-700">Click to upload or drag &amp; drop photos here</p>
+                <p class="text-xs text-green-500">JPEG · PNG · WebP · up to 5 MB each</p>
               </div>
-              <button type="button" onclick="addPhotoInput()" class="text-xs text-orange-600 hover:text-orange-700 font-medium flex items-center gap-1">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-                Add another photo (up to 6)
-              </button>
-              <div id="photoPreviewGrid" class="grid grid-cols-3 gap-2 mt-2"></div>
-              <p id="photoCount" class="text-xs text-gray-500"></p>
             </div>
+            <input type="file" id="photoFileInput" accept="image/jpeg,image/jpg,image/png,image/webp" multiple class="hidden" onchange="handleFileSelect(event)">
+            <div id="uploadProgress" class="hidden mt-3">
+              <div class="flex items-center justify-between mb-1">
+                <span class="text-xs font-semibold text-green-700" id="uploadProgressLabel">Uploading…</span>
+                <span class="text-xs text-green-600" id="uploadProgressPct">0%</span>
+              </div>
+              <div class="w-full bg-green-100 rounded-full h-2">
+                <div id="uploadProgressBar" class="bg-green-500 h-2 rounded-full transition-all" style="width:0%"></div>
+              </div>
+            </div>
+            <div id="photoPreviewGrid" class="grid grid-cols-3 gap-3 mt-4"></div>
+            <p id="photoCount" class="text-xs text-green-700 font-medium mt-2"></p>
           </div>
 
           <button type="submit" id="submitBtn" class="w-full bg-green-600 text-white font-bold py-3.5 rounded-xl hover:bg-green-700 transition-colors text-base">🚀 Post Ad for Free</button>
@@ -2211,23 +2327,173 @@ app.get('/post-ad', (c) => {
     } else {
       document.getElementById('postForm').classList.remove('hidden');
     }
+    // ── Uploaded photo state ────────────────────────────────────────────────
+    var _uploadedPhotoIds = [];
+    var _uploadToken = 'ut_' + Math.random().toString(36).slice(2) + Date.now();
+
+    // ── Drag & Drop ──────────────────────────────────────────────────────────
+    function handleDragOver(e) {
+      e.preventDefault();
+      document.getElementById('dropZone').classList.add('bg-green-100','border-green-500');
+    }
+    function handleDragLeave() {
+      document.getElementById('dropZone').classList.remove('bg-green-100','border-green-500');
+    }
+    function handleDrop(e) {
+      e.preventDefault();
+      document.getElementById('dropZone').classList.remove('bg-green-100','border-green-500');
+      processFiles(Array.from(e.dataTransfer.files));
+    }
+    function handleFileSelect(e) {
+      processFiles(Array.from(e.target.files));
+      e.target.value = '';
+    }
+
+    // ── File Processing ──────────────────────────────────────────────────────
+    async function processFiles(files) {
+      var allowed = ['image/jpeg','image/jpg','image/png','image/webp'];
+      var toUpload = files.filter(function(f){ return allowed.includes(f.type) && f.size <= 5*1024*1024; });
+      var rejected = files.filter(function(f){ return !allowed.includes(f.type) || f.size > 5*1024*1024; });
+      if (rejected.length > 0) {
+        showPhotoError(rejected.map(function(f){
+          return f.size > 5*1024*1024 ? f.name+' is too large (max 5 MB)' : f.name+' is not a valid image type';
+        }).join(' | '));
+      }
+      var available = 6 - _uploadedPhotoIds.length;
+      if (available <= 0) { showPhotoError('Maximum 6 photos already added.'); return; }
+      var batch = toUpload.slice(0, available);
+      if (batch.length === 0) return;
+
+      var prog = document.getElementById('uploadProgress');
+      var progBar = document.getElementById('uploadProgressBar');
+      var progPct = document.getElementById('uploadProgressPct');
+      var progLabel = document.getElementById('uploadProgressLabel');
+      prog.classList.remove('hidden');
+
+      for (var i = 0; i < batch.length; i++) {
+        var file = batch[i];
+        progLabel.textContent = 'Uploading ' + (i+1) + ' of ' + batch.length + ': ' + file.name;
+        progBar.style.width = Math.round((i/batch.length)*100) + '%';
+        progPct.textContent = Math.round((i/batch.length)*100) + '%';
+
+        var localUrl = URL.createObjectURL(file);
+        var previewId = 'prev_' + Math.random().toString(36).slice(2);
+        addPreviewCard(previewId, localUrl, file.name, true);
+
+        try {
+          var fd = new FormData();
+          fd.append('photo', file);
+          fd.append('upload_token', _uploadToken);
+          var res = await fetch('/api/photos/upload', {
+            method: 'POST',
+            headers: { 'Authorization': 'Bearer ' + token },
+            body: fd
+          });
+          var data = await res.json();
+          if (!res.ok) {
+            removePreviewCard(previewId);
+            showPhotoError(data.error || 'Upload failed for ' + file.name);
+            continue;
+          }
+          updatePreviewCard(previewId, data.id, data.url, file.name);
+          _uploadedPhotoIds.push(data.id);
+          updatePhotoCount();
+        } catch(err) {
+          removePreviewCard(previewId);
+          showPhotoError('Network error uploading ' + file.name);
+        }
+      }
+      progBar.style.width = '100%'; progPct.textContent = '100%';
+      progLabel.textContent = 'Upload complete!';
+      setTimeout(function(){ prog.classList.add('hidden'); progBar.style.width='0%'; }, 1500);
+    }
+
+    function addPreviewCard(id, src, name, loading) {
+      var grid = document.getElementById('photoPreviewGrid');
+      var card = document.createElement('div');
+      card.id = id;
+      card.className = 'relative aspect-square rounded-xl overflow-hidden bg-gray-100 border-2 border-gray-200 group';
+      var img = document.createElement('img');
+      img.src = src; img.alt = name; img.className = 'w-full h-full object-cover';
+      card.appendChild(img);
+      if (loading) {
+        var overlay = document.createElement('div');
+        overlay.className = 'absolute inset-0 bg-black/40 flex items-center justify-center';
+        overlay.innerHTML = '<div style="width:24px;height:24px;border:3px solid white;border-top-color:transparent;border-radius:50%;animation:spin 0.7s linear infinite"></div>';
+        card.appendChild(overlay);
+      }
+      var rBtn = document.createElement('button');
+      rBtn.type = 'button';
+      rBtn.className = 'absolute top-1 right-1 w-6 h-6 bg-red-600 hover:bg-red-700 text-white rounded-full text-sm font-bold shadow opacity-0 group-hover:opacity-100 transition-opacity';
+      rBtn.textContent = '×';
+      rBtn.onclick = function(){ removePhoto(id); };
+      card.appendChild(rBtn);
+      grid.appendChild(card);
+    }
+
+    function updatePreviewCard(id, photoId, url, name) {
+      var card = document.getElementById(id);
+      if (!card) return;
+      card.dataset.photoId = photoId;
+      card.className = 'relative aspect-square rounded-xl overflow-hidden bg-gray-100 border-2 border-green-400 group';
+      card.innerHTML = '';
+      var img = document.createElement('img');
+      img.src = url; img.alt = name; img.className = 'w-full h-full object-cover';
+      card.appendChild(img);
+      var badge = document.createElement('div');
+      badge.className = 'absolute bottom-0 left-0 right-0 bg-green-600/80 text-white text-xs py-0.5 text-center';
+      badge.textContent = '✓ Uploaded';
+      card.appendChild(badge);
+      var rBtn = document.createElement('button');
+      rBtn.type = 'button';
+      rBtn.className = 'absolute top-1 right-1 w-6 h-6 bg-red-600 hover:bg-red-700 text-white rounded-full text-sm font-bold shadow opacity-0 group-hover:opacity-100 transition-opacity';
+      rBtn.textContent = '×';
+      rBtn.onclick = function(){ removePhoto(id); };
+      card.appendChild(rBtn);
+    }
+
+    function removePreviewCard(id) {
+      var c = document.getElementById(id); if (c) c.remove();
+    }
+
+    function removePhoto(id) {
+      var card = document.getElementById(id);
+      if (!card) return;
+      var pid = card.dataset.photoId;
+      if (pid) _uploadedPhotoIds = _uploadedPhotoIds.filter(function(p){ return p !== pid; });
+      card.remove();
+      updatePhotoCount();
+    }
+
+    function updatePhotoCount() {
+      var cnt = document.getElementById('photoCount');
+      var n = _uploadedPhotoIds.length;
+      cnt.textContent = n > 0 ? n + ' photo' + (n > 1 ? 's' : '') + ' ready ✓' : '';
+      var dz = document.getElementById('dropZone');
+      if (n >= 6) { dz.style.opacity='0.4'; dz.style.pointerEvents='none'; }
+      else { dz.style.opacity=''; dz.style.pointerEvents=''; }
+    }
+
+    function showPhotoError(msg) {
+      var e = document.getElementById('errorMsg');
+      e.textContent = '📸 ' + msg;
+      e.classList.remove('hidden');
+      setTimeout(function(){ e.classList.add('hidden'); }, 6000);
+    }
+
+    // ── Form Submit ──────────────────────────────────────────────────────────
     document.getElementById('adForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = document.getElementById('submitBtn');
       const errDiv = document.getElementById('errorMsg');
-      btn.disabled = true; btn.textContent = 'Posting...';
+      btn.disabled = true; btn.textContent = 'Posting…';
       errDiv.classList.add('hidden');
 
-      // Collect photo URLs
-      const photoInputs = document.querySelectorAll('.photo-url');
-      const photos = Array.from(photoInputs).map(i => i.value.trim()).filter(v => v.length > 0);
-
-      // ENFORCE photo requirement
-      if (photos.length === 0) {
-        errDiv.textContent = '📸 Please add at least one photo URL. Ads without photos will not be approved.';
+      if (_uploadedPhotoIds.length === 0) {
+        errDiv.textContent = '📸 Please upload at least one photo before posting.';
         errDiv.classList.remove('hidden');
         btn.disabled = false; btn.textContent = '🚀 Post Ad for Free';
-        document.getElementById('photoInputs').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        document.getElementById('photoSection').scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
 
@@ -2245,7 +2511,8 @@ app.get('/post-ad', (c) => {
             condition: document.getElementById('condition').value,
             city: document.getElementById('city').value,
             area: document.getElementById('area').value,
-            photos: photos
+            photo_ids: _uploadedPhotoIds,
+            upload_token: _uploadToken
           })
         });
         const data = await res.json();
@@ -2260,58 +2527,14 @@ app.get('/post-ad', (c) => {
       }
     });
 
-    function addPhotoInput() {
-      const inputs = document.querySelectorAll('.photo-url');
-      if (inputs.length >= 6) { alert('Maximum 6 photos allowed.'); return; }
-      const div = document.createElement('div');
-      div.className = 'flex gap-2 mb-2';
-      div.innerHTML = '<input type="url" class="photo-url flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-orange-400 outline-none" placeholder="https://i.imgur.com/your-image.jpg">' +
-        '<button type="button" onclick="previewPhoto(this)" class="bg-orange-100 text-orange-700 px-3 py-2 rounded-lg text-xs font-medium hover:bg-orange-200">Preview</button>' +
-        '<button type="button" onclick="this.parentNode.remove(); updatePhotoCount();" class="text-red-400 hover:text-red-600 px-2 text-sm">✕</button>';
-      document.getElementById('photoInputs').appendChild(div);
-      updatePhotoCount();
-    }
-
-    function previewPhoto(btn) {
-      const input = btn.parentNode.querySelector('.photo-url');
-      const url = input.value.trim();
-      if (!url) { alert('Please enter a URL first.'); return; }
-      const grid = document.getElementById('photoPreviewGrid');
-      const existing = grid.querySelector('[data-url="' + url + '"]');
-      if (existing) return;
-      const wrap = document.createElement('div');
-      wrap.className = 'relative aspect-square bg-gray-100 rounded-lg overflow-hidden';
-      wrap.setAttribute('data-url', url);
-      const img = document.createElement('img');
-      img.src = url;
-      img.className = 'w-full h-full object-cover';
-      img.onerror = function() {
-        wrap.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:11px;color:#ef4444;padding:8px;text-align:center;">❌ Invalid image URL</div>';
-      };
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'absolute top-1 right-1 bg-black/50 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center hover:bg-black/70';
-      removeBtn.textContent = '×';
-      removeBtn.onclick = function() { wrap.remove(); updatePhotoCount(); };
-      wrap.appendChild(img);
-      wrap.appendChild(removeBtn);
-      grid.appendChild(wrap);
-      updatePhotoCount();
-    }
-
-    function updatePhotoCount() {
-      const photos = Array.from(document.querySelectorAll('.photo-url')).map(i => i.value.trim()).filter(v => v.length > 0);
-      const cnt = document.getElementById('photoCount');
-      cnt.textContent = photos.length > 0 ? photos.length + ' photo' + (photos.length > 1 ? 's' : '') + ' added' : '';
-      cnt.className = photos.length > 0 ? 'text-xs text-green-600 font-medium' : 'text-xs text-gray-500';
-    }
-
     function resetForm() {
       document.getElementById('adForm').reset();
       document.getElementById('photoPreviewGrid').innerHTML = '';
       document.getElementById('photoCount').textContent = '';
       document.getElementById('adForm').classList.remove('hidden');
       document.getElementById('successMsg').classList.add('hidden');
+      _uploadedPhotoIds = [];
+      _uploadToken = 'ut_' + Math.random().toString(36).slice(2) + Date.now();
     }
     </script>
   `))
