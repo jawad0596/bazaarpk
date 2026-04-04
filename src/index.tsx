@@ -2094,6 +2094,9 @@ app.get('/register', (c) => {
 })
 
 // ─── POST AD PAGE ─────────────────────────────────────────────────────────────
+// Redirect /post → /post-ad for convenience
+app.get('/post', (c) => c.redirect('/post-ad', 301))
+
 app.get('/post-ad', (c) => {
   return c.html(baseHtml('Post an Ad', `
     ${navHtml()}
@@ -2276,11 +2279,23 @@ app.get('/post-ad', (c) => {
       const grid = document.getElementById('photoPreviewGrid');
       const existing = grid.querySelector('[data-url="' + url + '"]');
       if (existing) return;
-      const div = document.createElement('div');
-      div.className = 'relative aspect-square bg-gray-100 rounded-lg overflow-hidden';
-      div.setAttribute('data-url', url);
-      div.innerHTML = '<img src="' + url + '" class="w-full h-full object-cover" onerror="this.parentNode.innerHTML=\'<div class=\\"flex items-center justify-center h-full text-xs text-red-500 p-2 text-center\\">❌ Invalid image URL</div>\'">';
-      grid.appendChild(div);
+      const wrap = document.createElement('div');
+      wrap.className = 'relative aspect-square bg-gray-100 rounded-lg overflow-hidden';
+      wrap.setAttribute('data-url', url);
+      const img = document.createElement('img');
+      img.src = url;
+      img.className = 'w-full h-full object-cover';
+      img.onerror = function() {
+        wrap.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:11px;color:#ef4444;padding:8px;text-align:center;">❌ Invalid image URL</div>';
+      };
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'absolute top-1 right-1 bg-black/50 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center hover:bg-black/70';
+      removeBtn.textContent = '×';
+      removeBtn.onclick = function() { wrap.remove(); updatePhotoCount(); };
+      wrap.appendChild(img);
+      wrap.appendChild(removeBtn);
+      grid.appendChild(wrap);
       updatePhotoCount();
     }
 
