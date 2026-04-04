@@ -127,7 +127,67 @@ function clearLoginAttempts(ip: string): void {
   loginAttempts.delete(ip)
 }
 
-// ─── API: LISTINGS ───────────────────────────────────────────────────────────
+// ─── TOTP 2FA (Google Authenticator compatible) ───────────────────────────────
+
+function base32Decode(base32: string): Uint8Array {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  let bits = 0, value = 0
+  const output: number[] = []
+  for (const char of base32.replace(/=+$/, '').toUpperCase()) {
+    const idx = alphabet.indexOf(char)
+    if (idx === -1) continue
+    value = (value << 5) | idx
+    bits += 5
+    if (bits >= 8) { bits -= 8; output.push((value >> bits) & 0xFF) }
+  }
+  return new Uint8Array(output)
+}
+
+async function generateTOTP(secret: string, timeWindow = 0): Promise<string> {
+  const keyBytes = base32Decode(secret)
+  const epoch = Math.floor(Date.now() / 1000 / 30) + timeWindow
+  const timeBuf = new ArrayBuffer(8)
+  new DataView(timeBuf).setUint32(4, epoch, false)
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']
+  )
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, timeBuf))
+  const offset = sig[sig.length - 1] & 0x0F
+  const code = ((sig[offset] & 0x7F) << 24) | (sig[offset+1] << 16) | (sig[offset+2] << 8) | sig[offset+3]
+  return String(code % 1000000).padStart(6, '0')
+}
+
+async function verifyTOTP(token: string, secret: string): Promise<boolean> {
+  if (!token || !secret || token.length !== 6) return false
+  for (const w of [-1, 0, 1]) {  // ±30s clock tolerance
+    if (await generateTOTP(secret, w) === token) return true
+  }
+  return false
+}
+
+function generateTOTPSecret(): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  const bytes = crypto.getRandomValues(new Uint8Array(20))
+  return Array.from(bytes).map(b => alphabet[b % 32]).join('')
+}
+
+function getTOTPQRUrl(secret: string, email: string): string {
+  const uri = `otpauth://totp/BazaarPK:${encodeURIComponent(email)}?secret=${secret}&issuer=BazaarPK&algorithm=SHA1&digits=6&period=30`
+  return `https://chart.googleapis.com/chart?chs=200x200&chld=M|0&cht=qr&chl=${encodeURIComponent(uri)}`
+}
+
+// ─── LOGIN AUDIT LOGGER ───────────────────────────────────────────────────────
+async function auditLog(DB: any, c: any, action: string, userId: number|null, email: string, detail = '') {
+  try {
+    const ip = c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For')?.split(',')[0] || 'unknown'
+    const ua = (c.req.header('User-Agent') || '').substring(0, 200)
+    await DB.prepare(
+      `INSERT INTO login_audit (user_id, email, ip_address, user_agent, action, detail) VALUES (?,?,?,?,?,?)`
+    ).bind(userId, email, ip, ua, action, detail).run()
+  } catch (_) {}  // Never let logging break the request
+}
+
+
 
 // GET /api/listings
 app.get('/api/listings', async (c) => {
@@ -414,18 +474,35 @@ app.post('/api/auth/login', async (c) => {
 
     if (!user) {
       recordFailedLogin(ip)
+      await auditLog(DB, c, 'login_failed', null, email, 'Invalid credentials')
       // Generic message — never reveal whether email exists
       return c.json({ error: 'Invalid email or password' }, 401)
     }
 
     // ── Success: clear failed attempts, issue token ──
     clearLoginAttempts(ip)
+    const ua = (c.req.header('User-Agent') || '').substring(0, 200)
+
+    // If admin has 2FA enabled, issue a short-lived temp token and require OTP
+    if (user.is_admin) {
+      const adminUser = await DB.prepare(`SELECT totp_enabled FROM users WHERE id=?`).bind(user.id).first<any>()
+      if (adminUser?.totp_enabled) {
+        const tempToken = crypto.randomUUID()
+        const tempExpiry = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+        await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)`)
+          .bind(user.id, tempToken, tempExpiry, ip, ua).run()
+        await auditLog(DB, c, 'login_2fa_pending', user.id, email, 'Admin 2FA required')
+        return c.json({ requires_2fa: true, temp_token: tempToken, user })
+      }
+    }
+
     const token = crypto.randomUUID()
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
-    await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at) VALUES (?, ?, ?)`)
-      .bind(user.id, token, expiresAt).run()
+    await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)`)
+      .bind(user.id, token, expiresAt, ip, ua).run()
 
+    await auditLog(DB, c, 'login_success', user.id, email, 'User login')
     return c.json({ token, user })
   } catch (e: any) {
     console.error('POST /api/auth/login error:', e)
@@ -2718,7 +2795,146 @@ app.post('/api/admin/revoke-sessions', async (c) => {
   }
 })
 
-// ─── ADMIN DASHBOARD PAGE ─────────────────────────────────────────────────────
+// ─── 2FA: Generate TOTP secret & QR code for admin setup ─────────────────────
+app.post('/api/admin/2fa/setup', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const user = await DB.prepare(`SELECT email, totp_secret, totp_enabled FROM users WHERE id=?`)
+      .bind(admin.userId).first<any>()
+    if (!user) return c.json({ error: 'User not found' }, 404)
+
+    // Generate a fresh secret (or return existing unverified one)
+    const secret = user.totp_enabled ? user.totp_secret : generateTOTPSecret()
+    if (!user.totp_enabled) {
+      await DB.prepare(`UPDATE users SET totp_secret=? WHERE id=?`).bind(secret, admin.userId).run()
+    }
+
+    return c.json({
+      secret,
+      qrUrl: getTOTPQRUrl(secret, user.email),
+      enabled: user.totp_enabled === 1
+    })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// POST /api/admin/2fa/verify — enable 2FA after user scans QR and enters first code
+app.post('/api/admin/2fa/verify', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const { token } = await c.req.json()
+    if (!token) return c.json({ error: 'OTP token required' }, 400)
+
+    const user = await DB.prepare(`SELECT email, totp_secret FROM users WHERE id=?`)
+      .bind(admin.userId).first<any>()
+    if (!user?.totp_secret) return c.json({ error: '2FA not set up yet' }, 400)
+
+    const valid = await verifyTOTP(String(token).trim(), user.totp_secret)
+    if (!valid) return c.json({ error: 'Invalid code. Please try again.' }, 400)
+
+    await DB.prepare(`UPDATE users SET totp_enabled=1, totp_verified_at=datetime('now') WHERE id=?`)
+      .bind(admin.userId).run()
+    await auditLog(DB, c, '2fa_enabled', admin.userId, user.email, '2FA successfully enabled')
+
+    return c.json({ success: true, message: '2FA enabled successfully!' })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// POST /api/admin/2fa/disable
+app.post('/api/admin/2fa/disable', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const { token, password } = await c.req.json()
+
+    const user = await DB.prepare(`SELECT email, totp_secret, password_hash FROM users WHERE id=?`)
+      .bind(admin.userId).first<any>()
+    if (!user) return c.json({ error: 'User not found' }, 404)
+
+    // Require BOTH password and OTP to disable 2FA
+    const pwHash = await hashPassword(password || '')
+    if (pwHash !== user.password_hash) return c.json({ error: 'Incorrect password' }, 401)
+    const otpValid = await verifyTOTP(String(token || '').trim(), user.totp_secret)
+    if (!otpValid) return c.json({ error: 'Invalid 2FA code' }, 401)
+
+    await DB.prepare(`UPDATE users SET totp_enabled=0, totp_secret=NULL, totp_verified_at=NULL WHERE id=?`)
+      .bind(admin.userId).run()
+    await auditLog(DB, c, '2fa_disabled', admin.userId, user.email, '2FA disabled')
+
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// POST /api/admin/2fa/check — verify OTP during admin login (step 2)
+app.post('/api/admin/2fa/check', async (c) => {
+  try {
+    const { DB } = c.env
+    const body = await c.req.json()
+    const { otp_token } = body
+
+    // Accept temp_token from either Authorization header or body
+    const authHeader = c.req.header('Authorization')
+    const temp_token = authHeader?.replace('Bearer ', '').trim() || body.temp_token
+
+    if (!temp_token || !otp_token) return c.json({ error: 'Missing fields' }, 400)
+
+    // temp_token is a short-lived pre-2FA session token
+    const session = await DB.prepare(`
+      SELECT s.user_id, u.email, u.totp_secret, u.totp_enabled, u.is_admin,
+             (u.first_name || ' ' || u.last_name) as name
+      FROM sessions s JOIN users u ON s.user_id = u.id
+      WHERE s.token=? AND s.expires_at > datetime('now') AND u.is_admin=1
+    `).bind(temp_token).first<any>()
+
+    if (!session) return c.json({ error: 'Session expired. Please log in again.' }, 401)
+    if (!session.totp_enabled) return c.json({ error: '2FA not enabled' }, 400)
+
+    const valid = await verifyTOTP(String(otp_token).trim(), session.totp_secret)
+    if (!valid) {
+      await auditLog(DB, c, '2fa_failed', session.user_id, session.email, 'Wrong OTP on admin login')
+      return c.json({ error: 'Invalid authenticator code. Please try again.' }, 401)
+    }
+
+    // Extend session to full 7-day expiry now that 2FA is verified
+    const fullExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    await DB.prepare(`UPDATE sessions SET expires_at=?, last_used_at=datetime('now') WHERE token=?`)
+      .bind(fullExpiry, temp_token).run()
+    await auditLog(DB, c, '2fa_success', session.user_id, session.email, 'Admin 2FA login successful')
+
+    const user = { id: session.user_id, name: session.name, email: session.email, is_admin: session.is_admin }
+    return c.json({ success: true, token: temp_token, user })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// GET /api/admin/login-audit — last 50 login events
+app.get('/api/admin/login-audit', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const rows = await DB.prepare(`
+      SELECT id, email, ip_address, action, detail, created_at
+      FROM login_audit ORDER BY created_at DESC LIMIT 50
+    `).all()
+    return c.json({ items: rows.results })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+
 // ─── ADMIN LOGIN PAGE (clears all sessions, fresh login) ─────────────────────
 app.get('/admin/login', (c) => {
   return c.html(baseHtml('Admin Login – BazaarPK', `
@@ -2726,49 +2942,104 @@ app.get('/admin/login', (c) => {
       <div class="w-full max-w-sm">
         <div class="text-center mb-8">
           <div class="inline-flex items-center justify-center w-16 h-16 bg-red-600 rounded-2xl mb-4 shadow-lg">
-            <span class="text-white text-2xl font-bold">A</span>
+            <svg class="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+            </svg>
           </div>
           <h1 class="text-2xl font-bold text-white">BazaarPK Admin</h1>
           <p class="text-gray-400 text-sm mt-1">Administrator access only</p>
         </div>
-        <div class="bg-white rounded-2xl p-8 shadow-2xl">
+
+        <!-- STEP 1: Email + Password -->
+        <div id="step1" class="bg-white rounded-2xl p-8 shadow-2xl">
           <div id="errorMsg" class="hidden bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm mb-4"></div>
           <div class="space-y-4">
             <div>
               <label class="block text-xs font-semibold text-gray-600 mb-1.5 uppercase tracking-wide">Email</label>
-              <input id="email" type="email" value="jawad@bazaarpk.com"
+              <input id="email" type="email"
                 class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-red-500 outline-none"
-                placeholder="admin@bazaarpk.com">
+                placeholder="admin@bazaarpk.com" autocomplete="username">
             </div>
             <div>
               <label class="block text-xs font-semibold text-gray-600 mb-1.5 uppercase tracking-wide">Password</label>
-              <input id="password" type="password"
-                class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-red-500 outline-none"
-                placeholder="Enter admin password">
+              <div class="relative">
+                <input id="password" type="password"
+                  class="w-full border border-gray-200 rounded-xl px-4 py-3 pr-10 text-sm focus:ring-2 focus:ring-red-500 outline-none"
+                  placeholder="Enter admin password" autocomplete="current-password">
+                <button type="button" onclick="togglePwd()" class="absolute right-3 top-3 text-gray-400 hover:text-gray-600">
+                  <svg id="eyeIcon" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+                  </svg>
+                </button>
+              </div>
             </div>
             <button id="submitBtn" onclick="doAdminLogin()"
-              class="w-full bg-red-600 text-white font-semibold py-3 rounded-xl hover:bg-red-700 transition-colors text-sm mt-2">
-              Sign In to Admin Panel
+              class="w-full bg-red-600 text-white font-semibold py-3 rounded-xl hover:bg-red-700 transition-colors text-sm mt-2 flex items-center justify-center gap-2">
+              <span id="btnText">Sign In</span>
             </button>
           </div>
           <p class="text-center text-xs text-gray-400 mt-4">
             <a href="/" class="hover:text-gray-600">← Back to BazaarPK</a>
           </p>
         </div>
+
+        <!-- STEP 2: 2FA Code (hidden initially) -->
+        <div id="step2" class="hidden bg-white rounded-2xl p-8 shadow-2xl">
+          <div class="text-center mb-6">
+            <div class="inline-flex items-center justify-center w-12 h-12 bg-green-100 rounded-2xl mb-3">
+              <svg class="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/>
+              </svg>
+            </div>
+            <h2 class="font-bold text-gray-900 text-lg">Two-Factor Authentication</h2>
+            <p class="text-sm text-gray-500 mt-1">Open your Authenticator app and enter the 6-digit code</p>
+          </div>
+          <div id="otpError" class="hidden bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm mb-4"></div>
+          <div class="mb-4">
+            <label class="block text-xs font-semibold text-gray-600 mb-1.5 uppercase tracking-wide text-center">Authenticator Code</label>
+            <input id="otpCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+              class="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-center text-2xl font-mono font-bold tracking-widest focus:ring-2 focus:ring-green-500 focus:border-green-500 outline-none"
+              placeholder="000000" autocomplete="one-time-code">
+          </div>
+          <button id="otpBtn" onclick="doVerify2FA()"
+            class="w-full bg-green-600 text-white font-semibold py-3 rounded-xl hover:bg-green-700 transition-colors text-sm">
+            Verify & Sign In
+          </button>
+          <div class="flex items-center justify-between mt-4">
+            <button onclick="backToStep1()" class="text-xs text-gray-400 hover:text-gray-600">← Back</button>
+            <span class="text-xs text-gray-400">Code changes every 30 seconds</span>
+          </div>
+        </div>
       </div>
     </div>
+
     <script>
-    // Immediately clear ALL old session data — no console needed
     localStorage.clear();
     sessionStorage.clear();
 
-    // Client-side failed attempt tracker
     var _failCount = 0;
     var _blockedUntil = 0;
+    var _tempToken = null;   // holds pre-2FA token
+    var _requires2fa = false;
 
     function showErr(msg) {
       var d = document.getElementById('errorMsg');
       if (d) { d.textContent = msg; d.classList.remove('hidden'); }
+    }
+    function showOtpErr(msg) {
+      var d = document.getElementById('otpError');
+      if (d) { d.textContent = msg; d.classList.remove('hidden'); }
+    }
+    function togglePwd() {
+      var inp = document.getElementById('password');
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+    }
+    function backToStep1() {
+      _tempToken = null;
+      document.getElementById('step2').classList.add('hidden');
+      document.getElementById('step1').classList.remove('hidden');
+      document.getElementById('otpCode').value = '';
     }
 
     async function doAdminLogin() {
@@ -2779,12 +3050,13 @@ app.get('/admin/login', (c) => {
         return;
       }
       const btn = document.getElementById('submitBtn');
+      const btnText = document.getElementById('btnText');
       const errDiv = document.getElementById('errorMsg');
       const email = document.getElementById('email').value.trim();
       const password = document.getElementById('password').value;
       if (!email || !password) { showErr('Please enter email and password.'); return; }
       btn.disabled = true;
-      btn.textContent = 'Signing in...';
+      btnText.textContent = 'Signing in...';
       errDiv.classList.add('hidden');
       try {
         const res = await fetch('/api/auth/login', {
@@ -2796,29 +3068,88 @@ app.get('/admin/login', (c) => {
         if (!res.ok) {
           _failCount++;
           if (_failCount >= 5) { _blockedUntil = Date.now() + 15 * 60 * 1000; _failCount = 0; }
-          showErr(data.error || 'Login failed. Check your email/password.');
-          btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return;
+          showErr(data.error || 'Login failed. Check your credentials.');
+          btn.disabled = false; btnText.textContent = 'Sign In'; return;
         }
         if (!data.user || !data.user.is_admin) {
           _failCount++;
           showErr('This account does not have admin access.');
-          btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return;
+          btn.disabled = false; btnText.textContent = 'Sign In'; return;
         }
         _failCount = 0;
-        // Save fresh session in both localStorage AND cookie
-        localStorage.setItem('bazaarpk_token', data.token);
-        localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
-        // Set cookie so server can verify without JS fetch
-        document.cookie = 'admin_token=' + data.token + '; path=/; max-age=604800; SameSite=Strict; Secure';
-        // Go to admin dashboard
-        window.location.href = '/admin';
+        // Check if 2FA is required
+        if (data.requires_2fa && data.temp_token) {
+          _tempToken = data.temp_token;
+          document.getElementById('step1').classList.add('hidden');
+          document.getElementById('step2').classList.remove('hidden');
+          setTimeout(function(){ document.getElementById('otpCode').focus(); }, 100);
+          btn.disabled = false; btnText.textContent = 'Sign In';
+          return;
+        }
+        // No 2FA — direct login
+        _finalizeLogin(data.token, data.user);
       } catch(e) {
         showErr('Network error. Please try again.');
-        btn.disabled=false; btn.textContent='Sign In to Admin Panel';
+        btn.disabled = false; btnText.textContent = 'Sign In';
       }
     }
+
+    async function doVerify2FA() {
+      const otp = document.getElementById('otpCode').value.trim().replace(/\s/g,'');
+      const otpErr = document.getElementById('otpError');
+      const btn = document.getElementById('otpBtn');
+      if (!otp || otp.length !== 6 || !/^\d{6}$/.test(otp)) {
+        showOtpErr('Please enter the 6-digit code from your Authenticator app.'); return;
+      }
+      otpErr.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = 'Verifying...';
+      try {
+        const res = await fetch('/api/admin/2fa/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + _tempToken },
+          body: JSON.stringify({ otp_token: otp })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showOtpErr(data.error || 'Invalid code. Please try again.');
+          btn.disabled = false; btn.textContent = 'Verify & Sign In';
+          document.getElementById('otpCode').value = '';
+          document.getElementById('otpCode').focus();
+          return;
+        }
+        _finalizeLogin(data.token, data.user);
+      } catch(e) {
+        showOtpErr('Network error. Please try again.');
+        btn.disabled = false; btn.textContent = 'Verify & Sign In';
+      }
+    }
+
+    function _finalizeLogin(token, user) {
+      localStorage.setItem('bazaarpk_token', token);
+      localStorage.setItem('bazaarpk_user', JSON.stringify(user));
+      document.cookie = 'admin_token=' + token + '; path=/; max-age=604800; SameSite=Strict; Secure';
+      window.location.href = '/admin';
+    }
+
+    // Auto-submit OTP when 6 digits entered
+    document.addEventListener('DOMContentLoaded', function() {
+      var otpInp = document.getElementById('otpCode');
+      if (otpInp) {
+        otpInp.addEventListener('input', function() {
+          this.value = this.value.replace(/\D/g,'').slice(0,6);
+          if (this.value.length === 6) setTimeout(doVerify2FA, 200);
+        });
+      }
+    });
     // Allow Enter key
-    document.addEventListener('keydown', function(e) { if(e.key==='Enter') doAdminLogin(); });
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        var s2 = document.getElementById('step2');
+        if (s2 && !s2.classList.contains('hidden')) { doVerify2FA(); }
+        else { doAdminLogin(); }
+      }
+    });
     </script>
   `))
 })
@@ -3053,9 +3384,73 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
           <!-- SECURITY TAB -->
           <div id="tab-content-security" class="tab-content hidden">
             <h2 class="font-bold text-gray-900 mb-6">🔐 Security Settings</h2>
-            <div class="max-w-lg">
+            <div class="max-w-lg space-y-4">
+
+              <!-- Two-Factor Authentication -->
+              <div class="bg-white rounded-xl border border-gray-100 p-6 shadow-sm" id="twoFaCard">
+                <div class="flex items-start justify-between mb-1">
+                  <div>
+                    <h3 class="font-bold text-gray-800">📱 Two-Factor Authentication (2FA)</h3>
+                    <p class="text-xs text-gray-500 mt-0.5">Protect your admin account with Google Authenticator or any TOTP app.</p>
+                  </div>
+                  <span id="twoFaBadge" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-gray-100 text-gray-500">Loading…</span>
+                </div>
+
+                <!-- When 2FA is NOT enabled: setup flow -->
+                <div id="twoFaSetup" class="hidden mt-4">
+                  <div id="twoFaStep1" class="">
+                    <p class="text-sm text-gray-600 mb-3">Click the button below to generate your QR code, then scan it with your Authenticator app.</p>
+                    <button onclick="start2FASetup()" class="bg-green-600 hover:bg-green-700 text-white font-semibold py-2.5 px-5 rounded-xl text-sm transition-colors">
+                      🔑 Set Up 2FA Now
+                    </button>
+                  </div>
+                  <div id="twoFaStep2" class="hidden">
+                    <p class="text-sm text-gray-700 font-semibold mb-2">Step 1 — Scan this QR code with your Authenticator app:</p>
+                    <div class="flex flex-col items-center gap-3 bg-gray-50 rounded-xl p-4 mb-4">
+                      <img id="twoFaQR" src="" alt="QR Code" class="w-44 h-44 border border-gray-200 rounded-lg">
+                      <div>
+                        <p class="text-xs text-gray-500 mb-1 text-center">Or enter manually:</p>
+                        <div class="flex items-center gap-2 bg-white border border-gray-200 rounded-lg px-3 py-2">
+                          <code id="twoFaSecret" class="text-xs font-mono text-gray-800 tracking-widest break-all"></code>
+                          <button onclick="copySecret()" class="text-blue-500 hover:text-blue-700 text-xs font-semibold shrink-0">Copy</button>
+                        </div>
+                      </div>
+                    </div>
+                    <p class="text-sm text-gray-700 font-semibold mb-2">Step 2 — Enter the 6-digit code to confirm:</p>
+                    <div class="flex gap-2">
+                      <input id="twoFaConfirmCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+                        class="flex-1 border-2 border-gray-200 rounded-xl px-3 py-2.5 text-center text-xl font-mono font-bold tracking-widest focus:ring-2 focus:ring-green-500 focus:border-green-500 outline-none"
+                        placeholder="000000">
+                      <button onclick="confirm2FASetup()" class="bg-green-600 hover:bg-green-700 text-white font-semibold px-5 rounded-xl text-sm transition-colors">Activate</button>
+                    </div>
+                    <div id="twoFaSetupMsg" class="text-sm mt-2 hidden"></div>
+                  </div>
+                </div>
+
+                <!-- When 2FA IS enabled: disable flow -->
+                <div id="twoFaDisable" class="hidden mt-4">
+                  <div class="bg-green-50 border border-green-200 rounded-xl px-4 py-3 mb-4 flex items-center gap-3">
+                    <svg class="w-5 h-5 text-green-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                    </svg>
+                    <span class="text-sm text-green-700 font-medium">Your account is protected with 2FA ✓</span>
+                  </div>
+                  <p class="text-xs text-gray-500 mb-3">To disable 2FA, enter your current password and a valid authenticator code.</p>
+                  <div class="space-y-2">
+                    <input id="twoFaDisablePwd" type="password" class="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-red-500 outline-none" placeholder="Current password">
+                    <input id="twoFaDisableCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+                      class="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-center text-lg font-mono font-bold tracking-widest focus:ring-2 focus:ring-red-500 outline-none"
+                      placeholder="000000 (Authenticator code)">
+                    <button onclick="disable2FA()" class="w-full bg-red-50 hover:bg-red-100 text-red-600 font-semibold py-2.5 rounded-xl text-sm border border-red-200 transition-colors">
+                      Disable 2FA
+                    </button>
+                    <div id="twoFaDisableMsg" class="text-sm hidden"></div>
+                  </div>
+                </div>
+              </div>
+
               <!-- Change Password -->
-              <div class="bg-white rounded-xl border border-gray-100 p-6 shadow-sm mb-4">
+              <div class="bg-white rounded-xl border border-gray-100 p-6 shadow-sm">
                 <h3 class="font-bold text-gray-800 mb-1">🔑 Change Admin Password</h3>
                 <p class="text-xs text-gray-500 mb-4">Use a strong password with uppercase, numbers and symbols.</p>
                 <div class="space-y-3">
@@ -3075,6 +3470,7 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
                   <button onclick="changeAdminPassword()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-xl text-sm transition-colors">Update Password</button>
                 </div>
               </div>
+
               <!-- Active Sessions -->
               <div class="bg-white rounded-xl border border-gray-100 p-6 shadow-sm">
                 <h3 class="font-bold text-gray-800 mb-1">🖥️ Active Sessions</h3>
@@ -3167,7 +3563,8 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
       else if (tab === 'listings') loadAllListings();
       else if (tab === 'users') loadUsers();
       else if (tab === 'settings') loadSettings();
-      // 'security' and 'overview' need no loader
+      else if (tab === 'security') load2FAStatus();
+      // 'overview' needs no loader
     }
 
     function formatPrice(p) {
@@ -3544,6 +3941,122 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
         msg.className = 'text-sm mt-2 text-red-500';
       }
     }
+
+    // ── 2FA SETUP / MANAGEMENT ───────────────────────────────────────────────
+    var _twoFaSecret = '';
+
+    async function load2FAStatus() {
+      try {
+        const res = await fetch('/api/admin/2fa/setup', { method: 'POST', headers: authHeaders() });
+        const data = await res.json();
+        const badge = document.getElementById('twoFaBadge');
+        const setupDiv = document.getElementById('twoFaSetup');
+        const disableDiv = document.getElementById('twoFaDisable');
+        if (data.enabled) {
+          badge.textContent = '✅ Enabled';
+          badge.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-green-100 text-green-700';
+          setupDiv.classList.add('hidden');
+          disableDiv.classList.remove('hidden');
+        } else {
+          badge.textContent = '⚠️ Not Enabled';
+          badge.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-yellow-100 text-yellow-700';
+          setupDiv.classList.remove('hidden');
+          disableDiv.classList.add('hidden');
+          if (data.secret) {
+            _twoFaSecret = data.secret;
+            document.getElementById('twoFaQR').src = data.qrUrl;
+            document.getElementById('twoFaSecret').textContent = data.secret;
+            document.getElementById('twoFaStep1').classList.add('hidden');
+            document.getElementById('twoFaStep2').classList.remove('hidden');
+          }
+        }
+      } catch(e) {
+        console.error('load2FAStatus error', e);
+      }
+    }
+
+    async function start2FASetup() {
+      const res = await fetch('/api/admin/2fa/setup', { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) { alert(data.error || 'Failed to start 2FA setup'); return; }
+      _twoFaSecret = data.secret;
+      document.getElementById('twoFaQR').src = data.qrUrl;
+      document.getElementById('twoFaSecret').textContent = data.secret;
+      document.getElementById('twoFaStep1').classList.add('hidden');
+      document.getElementById('twoFaStep2').classList.remove('hidden');
+      setTimeout(function(){ document.getElementById('twoFaConfirmCode').focus(); }, 100);
+    }
+
+    function copySecret() {
+      navigator.clipboard.writeText(_twoFaSecret).then(function() {
+        var btn = event.target; btn.textContent = 'Copied!';
+        setTimeout(function(){ btn.textContent = 'Copy'; }, 2000);
+      });
+    }
+
+    async function confirm2FASetup() {
+      const code = document.getElementById('twoFaConfirmCode').value.trim().replace(/\D/g,'');
+      const msg = document.getElementById('twoFaSetupMsg');
+      if (!code || code.length !== 6) {
+        msg.textContent = '⚠️ Please enter the 6-digit code from your app.';
+        msg.className = 'text-sm mt-2 text-orange-500'; msg.classList.remove('hidden'); return;
+      }
+      msg.textContent = 'Verifying...'; msg.className = 'text-sm mt-2 text-gray-400'; msg.classList.remove('hidden');
+      try {
+        const res = await fetch('/api/admin/2fa/verify', {
+          method: 'POST', headers: authHeaders(),
+          body: JSON.stringify({ token: code })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          msg.textContent = '✅ 2FA enabled! You will need this code on every admin login.';
+          msg.className = 'text-sm mt-2 text-green-600';
+          setTimeout(function(){ load2FAStatus(); }, 1800);
+        } else {
+          msg.textContent = '❌ ' + (data.error || 'Invalid code');
+          msg.className = 'text-sm mt-2 text-red-500';
+          document.getElementById('twoFaConfirmCode').value = '';
+        }
+      } catch(e) {
+        msg.textContent = '❌ Network error.'; msg.className = 'text-sm mt-2 text-red-500';
+      }
+    }
+
+    async function disable2FA() {
+      const pwd = document.getElementById('twoFaDisablePwd').value;
+      const code = document.getElementById('twoFaDisableCode').value.trim().replace(/\D/g,'');
+      const msg = document.getElementById('twoFaDisableMsg');
+      if (!pwd || !code || code.length !== 6) {
+        msg.textContent = '⚠️ Enter your current password and authenticator code.';
+        msg.className = 'text-sm text-orange-500'; msg.classList.remove('hidden'); return;
+      }
+      if (!confirm('Are you sure you want to disable 2FA? Your account will be less secure.')) return;
+      msg.textContent = 'Disabling...'; msg.className = 'text-sm text-gray-400'; msg.classList.remove('hidden');
+      try {
+        const res = await fetch('/api/admin/2fa/disable', {
+          method: 'POST', headers: authHeaders(),
+          body: JSON.stringify({ password: pwd, token: code })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          msg.textContent = '✅ 2FA disabled.'; msg.className = 'text-sm text-green-600';
+          setTimeout(function(){ load2FAStatus(); }, 1500);
+        } else {
+          msg.textContent = '❌ ' + (data.error || 'Failed');
+          msg.className = 'text-sm text-red-500';
+        }
+      } catch(e) {
+        msg.textContent = '❌ Network error.'; msg.className = 'text-sm text-red-500';
+      }
+    }
+
+    // Auto-submit 2FA confirm when 6 digits typed
+    document.addEventListener('DOMContentLoaded', function() {
+      var c1 = document.getElementById('twoFaConfirmCode');
+      if (c1) c1.addEventListener('input', function(){ this.value=this.value.replace(/\D/g,'').slice(0,6); if(this.value.length===6) setTimeout(confirm2FASetup,200); });
+      var c2 = document.getElementById('twoFaDisableCode');
+      if (c2) c2.addEventListener('input', function(){ this.value=this.value.replace(/\D/g,'').slice(0,6); });
+    });
 
     // REVOKE ALL SESSIONS
     async function revokeAllSessions() {
