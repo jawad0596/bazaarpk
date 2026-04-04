@@ -1807,6 +1807,88 @@ app.put('/api/admin/settings', async (c) => {
 })
 
 // ─── ADMIN DASHBOARD PAGE ─────────────────────────────────────────────────────
+// ─── ADMIN LOGIN PAGE (clears all sessions, fresh login) ─────────────────────
+app.get('/admin/login', (c) => {
+  return c.html(baseHtml('Admin Login – BazaarPK', `
+    <div class="min-h-screen bg-gray-900 flex items-center justify-center px-4">
+      <div class="w-full max-w-sm">
+        <div class="text-center mb-8">
+          <div class="inline-flex items-center justify-center w-16 h-16 bg-red-600 rounded-2xl mb-4 shadow-lg">
+            <span class="text-white text-2xl font-bold">A</span>
+          </div>
+          <h1 class="text-2xl font-bold text-white">BazaarPK Admin</h1>
+          <p class="text-gray-400 text-sm mt-1">Administrator access only</p>
+        </div>
+        <div class="bg-white rounded-2xl p-8 shadow-2xl">
+          <div id="errorMsg" class="hidden bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm mb-4"></div>
+          <div class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1.5 uppercase tracking-wide">Email</label>
+              <input id="email" type="email" value="jawad@bazaarpk.com"
+                class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-red-500 outline-none"
+                placeholder="admin@bazaarpk.com">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1.5 uppercase tracking-wide">Password</label>
+              <input id="password" type="password"
+                class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-red-500 outline-none"
+                placeholder="Enter admin password">
+            </div>
+            <button id="submitBtn" onclick="doAdminLogin()"
+              class="w-full bg-red-600 text-white font-semibold py-3 rounded-xl hover:bg-red-700 transition-colors text-sm mt-2">
+              Sign In to Admin Panel
+            </button>
+          </div>
+          <p class="text-center text-xs text-gray-400 mt-4">
+            <a href="/" class="hover:text-gray-600">← Back to BazaarPK</a>
+          </p>
+        </div>
+      </div>
+    </div>
+    <script>
+    // Immediately clear ALL old session data — no console needed
+    localStorage.clear();
+    sessionStorage.clear();
+
+    async function doAdminLogin() {
+      const btn = document.getElementById('submitBtn');
+      const errDiv = document.getElementById('errorMsg');
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value;
+      if (!email || !password) { showErr('Please enter email and password.'); return; }
+      btn.disabled = true;
+      btn.textContent = 'Signing in...';
+      errDiv.classList.add('hidden');
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
+        if (!res.ok) { showErr(data.error || 'Login failed. Check your email/password.'); btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return; }
+        if (!data.user || !data.user.is_admin) { showErr('This account does not have admin access.'); btn.disabled=false; btn.textContent='Sign In to Admin Panel'; return; }
+        // Save fresh session
+        localStorage.setItem('bazaarpk_token', data.token);
+        localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
+        // Go to admin dashboard
+        window.location.href = '/admin';
+      } catch(e) {
+        showErr('Network error. Please try again.');
+        btn.disabled=false; btn.textContent='Sign In to Admin Panel';
+      }
+    }
+    function showErr(msg) {
+      const e = document.getElementById('errorMsg');
+      e.textContent = msg;
+      e.classList.remove('hidden');
+    }
+    // Allow Enter key
+    document.addEventListener('keydown', e => { if(e.key==='Enter') doAdminLogin(); });
+    </script>
+  `))
+})
+
 app.get('/admin', (c) => {
   return c.html(baseHtml('Admin Dashboard', `
     ${navHtml()}
@@ -1825,7 +1907,7 @@ app.get('/admin', (c) => {
           <div class="text-5xl mb-4">🔐</div>
           <h2 class="text-xl font-bold text-gray-900 mb-2">Admin Access Only</h2>
           <p class="text-gray-500 text-sm mb-5">You must be signed in as an administrator.</p>
-          <a href="/login?redirect=/admin" class="inline-block bg-green-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-green-700 w-full text-center">Sign In</a>
+          <a href="/admin/login" class="inline-block bg-red-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-red-700 w-full text-center">Sign In to Admin</a>
         </div>
       </div>
 
@@ -2042,7 +2124,8 @@ app.get('/admin', (c) => {
     // Always verify from server — never trust localStorage for admin check
     async function checkAdminAuth() {
       if (!token) {
-        showGate('You must be signed in as an administrator.');
+        // Redirect straight to admin login (clears stale sessions automatically)
+        window.location.href = '/admin/login';
         return;
       }
       try {
@@ -2055,7 +2138,8 @@ app.get('/admin', (c) => {
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          showGate(data.error || 'Access denied. Admin account required.');
+          // Bad/expired session — redirect to admin login which clears everything
+          window.location.href = '/admin/login';
           return;
         }
         // Update localStorage with fresh data
@@ -2064,11 +2148,8 @@ app.get('/admin', (c) => {
         loadOverview();
         switchTab('overview');
       } catch(e) {
-        if (e.name === 'AbortError') {
-          showGate('Server not responding. Please refresh the page.');
-        } else {
-          showGate('Error: ' + (e.message || 'Please sign in again.'));
-        }
+        // Any error — redirect to admin login
+        window.location.href = '/admin/login';
       }
     }
 
@@ -2415,9 +2496,9 @@ app.get('/admin', (c) => {
 
     function adminLogout() {
       fetch('/api/auth/logout', { method: 'POST', headers: authHeaders() });
-      localStorage.removeItem('bazaarpk_token');
-      localStorage.removeItem('bazaarpk_user');
-      window.location.href = '/login';
+      localStorage.clear();
+      sessionStorage.clear();
+      window.location.href = '/admin/login';
     }
 
     // Close modals on backdrop click
