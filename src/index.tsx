@@ -197,6 +197,11 @@ app.post('/api/listings', async (c) => {
       return c.json({ error: 'Missing required fields' }, 400)
     }
 
+    // ENFORCE: Photos are required — ads without photos are not accepted
+    if (!photos || photos.length === 0) {
+      return c.json({ error: 'At least one photo is required. Ads without photos will not be posted.' }, 400)
+    }
+
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
 
     const result = await DB.prepare(`
@@ -206,9 +211,9 @@ app.post('/api/listings', async (c) => {
     `).bind(
       user_id, title, description || '', price, price_negotiable ? 1 : 0,
       category, sub_category || null, condition || 'used', city, area || '',
-      JSON.stringify(photos || []), expiresAt,
-      (photos && photos.length > 0) ? 'pending_review' : 'approved',
-      (photos && photos.length > 0) ? 'pending' : 'active'
+      JSON.stringify(photos), expiresAt,
+      'pending_review',
+      'pending'
     ).run()
 
 
@@ -444,29 +449,79 @@ app.get('/api/messages', async (c) => {
 // ─── FRONTEND PAGES ──────────────────────────────────────────────────────────
 
 const navHtml = (activePage = '') => `
-<nav class="bg-white shadow-sm sticky top-0 z-50">
+<!-- Top utility bar -->
+<div class="bg-[#1a237e] text-white text-xs py-1.5 px-4">
+  <div class="max-w-7xl mx-auto flex justify-between items-center">
+    <span class="flex items-center gap-1.5"><span class="text-orange-400">★</span> Pakistan's Most Trusted Marketplace – Buy &amp; Sell Safely</span>
+    <div class="hidden sm:flex items-center gap-4">
+      <a href="/about" class="hover:text-orange-300 transition-colors">Help</a>
+      <span class="text-gray-400">|</span>
+      <span>🌐 English</span>
+      <span class="text-gray-400">|</span>
+      <button id="topSignInBtn" class="hover:text-orange-300 transition-colors flex items-center gap-1">
+        <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-8 8a8 8 0 1116 0H2z"/></svg>
+        <span id="topSignInLabel">Sign In</span>
+      </button>
+    </div>
+  </div>
+</div>
+<!-- Main nav -->
+<nav class="bg-white shadow-md sticky top-0 z-50">
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-    <div class="flex justify-between items-center h-16">
-      <a href="/" class="flex items-center gap-2">
-        <div class="w-8 h-8 bg-green-600 rounded-lg flex items-center justify-center">
-          <span class="text-white font-bold text-sm">B</span>
+    <div class="flex items-center gap-3 h-16">
+      <!-- Logo -->
+      <a href="/" class="flex items-center gap-2 flex-shrink-0">
+        <div class="relative w-9 h-9 flex-shrink-0">
+          <div class="w-9 h-9 bg-gradient-to-br from-orange-500 to-orange-600 rounded-xl flex items-center justify-center shadow-lg">
+            <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6" stroke="white" stroke-width="2"/><path d="M16 10a4 4 0 01-8 0" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+          </div>
         </div>
-        <span class="text-xl font-bold text-gray-900">Bazaar<span class="text-green-600">PK</span></span>
+        <div class="leading-tight">
+          <div class="text-lg font-extrabold tracking-tight"><span class="text-[#1a237e]">Bazaar</span><span class="text-orange-500">PK</span><span class="text-[#1a237e] font-medium text-base">Mart</span></div>
+          <div class="text-[10px] text-gray-400 font-medium tracking-wide -mt-0.5">Buy • Sell • Trade</div>
+        </div>
       </a>
-      <div class="hidden md:flex items-center gap-6">
-        <a href="/listings" class="text-sm font-medium ${activePage==='listings'?'text-green-600':'text-gray-600 hover:text-green-600'}">Browse Ads</a>
-        <a href="/about" class="text-sm font-medium ${activePage==='about'?'text-green-600':'text-gray-600 hover:text-green-600'}">About</a>
+      <!-- Category dropdown -->
+      <div class="hidden lg:flex flex-shrink-0">
+        <select onchange="window.location.href='/listings?category='+this.value" class="border border-gray-200 rounded-lg px-3 py-2 text-sm text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-orange-400 cursor-pointer">
+          <option value="">All Categories</option>
+          ${['Mobiles','Cars','Property','Electronics','Furniture','Fashion','Books','Sports','Other'].map(c => `<option value="${c}">${c}</option>`).join('')}
+        </select>
       </div>
-      <div class="flex items-center gap-3">
-        <a href="/post-ad" class="hidden sm:flex items-center gap-1.5 bg-green-600 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-green-700 transition-colors">
+      <!-- Search bar -->
+      <div class="flex-1 flex">
+        <div class="flex w-full rounded-xl overflow-hidden border-2 border-orange-400 shadow-sm">
+          <input id="navSearch" type="text" placeholder="Search for anything – mobile, car, property..." class="flex-1 px-4 py-2.5 text-sm text-gray-700 outline-none bg-white" onkeydown="if(event.key==='Enter'){window.location.href='/listings?search='+encodeURIComponent(this.value)}">
+          <button onclick="window.location.href='/listings?search='+encodeURIComponent(document.getElementById('navSearch').value)" class="bg-orange-500 hover:bg-orange-600 px-5 text-white transition-colors">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/></svg>
+          </button>
+        </div>
+      </div>
+      <!-- Nav links -->
+      <div class="hidden lg:flex items-center gap-5 flex-shrink-0 text-sm font-medium">
+        <a href="/listings" class="${activePage==='listings'?'text-orange-500':'text-gray-600 hover:text-orange-500'} transition-colors">Browse</a>
+        <a href="/post-ad" class="flex flex-col items-center text-green-600 hover:text-green-700 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-          Post Ad
+          <span class="text-xs">Free Plans</span>
+        </a>
+        <a href="/dashboard" class="flex flex-col items-center text-gray-600 hover:text-orange-500 transition-colors">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+          <span class="text-xs">My Ads</span>
+        </a>
+        <a href="#" class="flex flex-col items-center text-gray-600 hover:text-orange-500 transition-colors">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>
+          <span class="text-xs">Chat</span>
         </a>
         <button id="userMenuBtn" class="flex items-center gap-1.5 border border-gray-200 text-gray-700 px-3 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
           <span id="navUserLabel">Sign In</span>
         </button>
       </div>
+      <!-- Post Ad CTA -->
+      <a href="/post-ad" class="flex-shrink-0 flex items-center gap-1.5 bg-orange-500 hover:bg-orange-600 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-colors shadow-lg">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+        Post Ad
+      </a>
     </div>
   </div>
 </nav>
@@ -475,11 +530,16 @@ const navHtml = (activePage = '') => `
   const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
   const btn = document.getElementById('userMenuBtn');
   const label = document.getElementById('navUserLabel');
+  const topBtn = document.getElementById('topSignInBtn');
+  const topLabel = document.getElementById('topSignInLabel');
   if (user && btn && label) {
     label.textContent = user.name.split(' ')[0];
     btn.onclick = () => window.location.href = '/dashboard';
-  } else if (btn) {
-    btn.onclick = () => window.location.href = '/login';
+    if (topLabel) topLabel.textContent = user.name.split(' ')[0];
+    if (topBtn) topBtn.onclick = () => window.location.href = '/dashboard';
+  } else {
+    if (btn) btn.onclick = () => window.location.href = '/login';
+    if (topBtn) topBtn.onclick = () => window.location.href = '/login';
   }
 })();
 </script>`
@@ -490,10 +550,13 @@ const footerHtml = `
     <div class="grid grid-cols-1 md:grid-cols-4 gap-8 mb-8">
       <div class="col-span-1 md:col-span-2">
         <div class="flex items-center gap-2 mb-3">
-          <div class="w-8 h-8 bg-green-600 rounded-lg flex items-center justify-center">
-            <span class="text-white font-bold text-sm">B</span>
+          <div class="w-9 h-9 bg-gradient-to-br from-orange-500 to-orange-600 rounded-xl flex items-center justify-center shadow-lg">
+            <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6" stroke="white" stroke-width="2"/><path d="M16 10a4 4 0 01-8 0" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
           </div>
-          <span class="text-xl font-bold text-white">Bazaar<span class="text-green-400">PK</span></span>
+          <div class="leading-tight">
+            <div class="text-lg font-extrabold tracking-tight text-white">Bazaar<span class="text-orange-400">PK</span><span class="font-medium text-base">Mart</span></div>
+            <div class="text-[10px] text-gray-400 font-medium tracking-wide">Buy • Sell • Trade</div>
+          </div>
         </div>
         <p class="text-sm leading-relaxed max-w-sm">Pakistan's safest and most trusted online marketplace. Buy, sell and discover amazing deals near you.</p>
         <div class="flex items-center gap-3 mt-4">
@@ -605,39 +668,83 @@ app.get('/', async (c) => {
   return c.html(baseHtml('Home – Buy & Sell in Pakistan', `
     ${navHtml()}
 
-    <!-- Hero -->
-    <section class="bg-gradient-to-br from-green-600 via-green-700 to-emerald-800 text-white py-16 px-4">
-      <div class="max-w-4xl mx-auto text-center">
-        <div class="inline-flex items-center gap-2 bg-white/15 backdrop-blur rounded-full px-4 py-1.5 text-sm font-medium mb-5">
-          <span class="w-2 h-2 bg-green-300 rounded-full animate-pulse"></span>
-          Pakistan's Newest Trusted Marketplace
+    <!-- Hero Section - BazaarPKMart Style -->
+    <section style="background: linear-gradient(135deg, #1a237e 0%, #283593 20%, #4527a0 40%, #6a1b9a 60%, #c62828 85%, #e64a19 100%);" class="text-white relative overflow-hidden">
+      <!-- Decorative glow -->
+      <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(ellipse at 80% 50%, rgba(255,100,30,0.35) 0%, transparent 60%);"></div>
+      <div class="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
+        <div class="flex flex-col lg:flex-row items-center gap-10">
+          <!-- Left: content -->
+          <div class="flex-1 text-center lg:text-left">
+            <div class="inline-flex items-center gap-2 bg-white/15 backdrop-blur-sm border border-white/20 rounded-full px-4 py-1.5 text-sm font-medium mb-6">
+              <span class="w-2 h-2 bg-green-400 rounded-full animate-pulse"></span>
+              Pakistan's Newest Trusted Marketplace
+            </div>
+            <h1 class="text-4xl sm:text-5xl lg:text-6xl font-extrabold leading-tight mb-5">
+              Pakistan's<br>
+              <span style="color:#ff6b2b;" class="drop-shadow-lg">Smartest</span><br>
+              Marketplace
+            </h1>
+            <p class="text-lg text-blue-100 max-w-lg mb-8 leading-relaxed">Buy, sell and discover amazing deals near you. Verified sellers, AI-powered search, and 100% buyer protection – all in one place.</p>
+            <div class="flex flex-col sm:flex-row gap-3 justify-center lg:justify-start">
+              <a href="/listings" class="flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-bold px-7 py-3.5 rounded-xl transition-all shadow-xl hover:shadow-orange-500/30">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/></svg>
+                Explore Listings
+              </a>
+              <a href="/post-ad" class="flex items-center justify-center gap-2 bg-white/15 hover:bg-white/25 text-white font-bold px-7 py-3.5 rounded-xl transition-all border border-white/30 backdrop-blur-sm">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                + Post Free Ad
+              </a>
+            </div>
+            <div class="flex flex-wrap justify-center lg:justify-start gap-5 mt-7 text-sm text-blue-100">
+              <span class="flex items-center gap-1.5"><span class="text-green-400 font-bold">✓</span> Free to Post</span>
+              <span class="flex items-center gap-1.5"><span class="text-green-400 font-bold">✓</span> Verified Sellers</span>
+              <span class="flex items-center gap-1.5"><span class="text-green-400 font-bold">✓</span> Escrow Protection</span>
+            </div>
+          </div>
+          <!-- Right: feature cards 2x2 grid -->
+          <div class="grid grid-cols-2 gap-4 flex-shrink-0 w-full max-w-xs lg:max-w-sm">
+            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
+              <div class="text-3xl mb-2">🏷️</div>
+              <div class="text-2xl font-extrabold">Free</div>
+              <div class="text-xs text-blue-200 mt-1">To Post Ads</div>
+            </div>
+            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
+              <div class="text-3xl mb-2">👤</div>
+              <div class="text-2xl font-extrabold">CNIC</div>
+              <div class="text-xs text-blue-200 mt-1">Verified Sellers</div>
+            </div>
+            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
+              <div class="text-3xl mb-2">🛡️</div>
+              <div class="text-2xl font-extrabold">100%</div>
+              <div class="text-xs text-blue-200 mt-1">Buyer Protection</div>
+            </div>
+            <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-center hover:bg-white/15 transition-all">
+              <div class="text-3xl mb-2">⭐</div>
+              <div class="text-2xl font-extrabold">4 Free</div>
+              <div class="text-xs text-blue-200 mt-1">Ads Per Category/Month</div>
+            </div>
+          </div>
         </div>
-        <h1 class="text-4xl sm:text-5xl lg:text-6xl font-extrabold leading-tight mb-5">
-          Pakistan's Smartest<br><span class="text-green-300">Marketplace</span>
-        </h1>
-        <p class="text-lg text-green-100 max-w-2xl mx-auto mb-8">Buy, sell and discover amazing deals near you. Verified sellers, AI-powered search, and 100% buyer protection – all in one place.</p>
-        <div class="flex flex-col sm:flex-row gap-3 justify-center">
-          <a href="/listings" class="bg-white text-green-700 font-bold px-8 py-3.5 rounded-xl hover:bg-green-50 transition-colors shadow-lg">Browse Ads</a>
-          <a href="/post-ad" class="bg-green-500 text-white font-bold px-8 py-3.5 rounded-xl hover:bg-green-400 transition-colors border border-green-400">Post Free Ad</a>
-        </div>
-        <div class="flex flex-wrap justify-center gap-6 mt-8 text-sm text-green-100">
-          <span class="flex items-center gap-1.5">✓ Free to Post</span>
-          <span class="flex items-center gap-1.5">✓ Verified Sellers</span>
-          <span class="flex items-center gap-1.5">✓ Escrow Protection</span>
-        </div>
+      </div>
+      <!-- Wave divider -->
+      <div class="relative h-8 overflow-hidden" style="margin-top:-1px">
+        <svg viewBox="0 0 1440 40" preserveAspectRatio="none" class="absolute bottom-0 w-full h-full" style="fill:#f9fafb">
+          <path d="M0,40 C360,0 1080,40 1440,10 L1440,40 Z"/>
+        </svg>
       </div>
     </section>
 
     <!-- Trust Bar -->
-    <div class="bg-white border-b border-gray-100 py-3">
+    <div class="bg-white border-b border-gray-100 py-3 shadow-sm">
       <div class="max-w-7xl mx-auto px-4">
-        <div class="flex flex-wrap justify-center gap-x-8 gap-y-1 text-xs text-gray-500 font-medium">
-          <span>🔒 KYC Verified Sellers</span>
-          <span>🛡️ 256-bit SSL Encryption</span>
-          <span>✅ Buyer Guarantee</span>
-          <span>📞 24/7 Customer Support</span>
-          <span>↩️ Easy Return Policy</span>
-          <span>🏛️ SECP Registered Company</span>
+        <div class="flex flex-wrap justify-center gap-x-6 gap-y-1.5 text-xs text-gray-500 font-medium">
+          <span class="flex items-center gap-1">🔒 KYC Verified Sellers</span>
+          <span class="flex items-center gap-1">🛡️ 256-bit SSL Encryption</span>
+          <span class="flex items-center gap-1">✅ Buyer Guarantee</span>
+          <span class="flex items-center gap-1">📞 24/7 Customer Support</span>
+          <span class="flex items-center gap-1">↩️ Easy Return Policy</span>
+          <span class="flex items-center gap-1">🏛️ SECP Registered Company</span>
         </div>
       </div>
     </div>
@@ -1312,6 +1419,33 @@ app.get('/post-ad', (c) => {
               <input type="text" id="area" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder="e.g. DHA Phase 5">
             </div>
           </div>
+
+          <!-- PHOTOS - REQUIRED -->
+          <div class="border-2 border-dashed border-orange-300 bg-orange-50 rounded-xl p-5">
+            <div class="flex items-center gap-2 mb-2">
+              <span class="text-lg">📸</span>
+              <label class="block text-sm font-bold text-orange-700">Photos * <span class="font-normal text-orange-500">(Required – minimum 1 photo)</span></label>
+            </div>
+            <p class="text-xs text-orange-600 mb-4 bg-orange-100 border border-orange-200 rounded-lg px-3 py-2">
+              ⚠️ <strong>Ads without photos will NOT be approved.</strong> Photos help buyers see what you're selling and increase your chances of a quick sale.
+            </p>
+            <div class="space-y-3">
+              <p class="text-xs font-semibold text-gray-600">Add photo URLs (paste image links from Google Drive, Imgur, etc.):</p>
+              <div id="photoInputs">
+                <div class="flex gap-2 mb-2">
+                  <input type="url" class="photo-url flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-orange-400 outline-none" placeholder="https://i.imgur.com/your-image.jpg">
+                  <button type="button" onclick="previewPhoto(this)" class="bg-orange-100 text-orange-700 px-3 py-2 rounded-lg text-xs font-medium hover:bg-orange-200">Preview</button>
+                </div>
+              </div>
+              <button type="button" onclick="addPhotoInput()" class="text-xs text-orange-600 hover:text-orange-700 font-medium flex items-center gap-1">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                Add another photo (up to 6)
+              </button>
+              <div id="photoPreviewGrid" class="grid grid-cols-3 gap-2 mt-2"></div>
+              <p id="photoCount" class="text-xs text-gray-500"></p>
+            </div>
+          </div>
+
           <button type="submit" id="submitBtn" class="w-full bg-green-600 text-white font-bold py-3.5 rounded-xl hover:bg-green-700 transition-colors text-base">🚀 Post Ad for Free</button>
         </form>
       </div>
@@ -1331,6 +1465,20 @@ app.get('/post-ad', (c) => {
       const errDiv = document.getElementById('errorMsg');
       btn.disabled = true; btn.textContent = 'Posting...';
       errDiv.classList.add('hidden');
+
+      // Collect photo URLs
+      const photoInputs = document.querySelectorAll('.photo-url');
+      const photos = Array.from(photoInputs).map(i => i.value.trim()).filter(v => v.length > 0);
+
+      // ENFORCE photo requirement
+      if (photos.length === 0) {
+        errDiv.textContent = '📸 Please add at least one photo URL. Ads without photos will not be approved.';
+        errDiv.classList.remove('hidden');
+        btn.disabled = false; btn.textContent = '🚀 Post Ad for Free';
+        document.getElementById('photoInputs').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+
       try {
         const res = await fetch('/api/listings', {
           method: 'POST',
@@ -1345,7 +1493,7 @@ app.get('/post-ad', (c) => {
             condition: document.getElementById('condition').value,
             city: document.getElementById('city').value,
             area: document.getElementById('area').value,
-            photos: []
+            photos: photos
           })
         });
         const data = await res.json();
@@ -1359,8 +1507,45 @@ app.get('/post-ad', (c) => {
         btn.disabled = false; btn.textContent = '🚀 Post Ad for Free';
       }
     });
+
+    function addPhotoInput() {
+      const inputs = document.querySelectorAll('.photo-url');
+      if (inputs.length >= 6) { alert('Maximum 6 photos allowed.'); return; }
+      const div = document.createElement('div');
+      div.className = 'flex gap-2 mb-2';
+      div.innerHTML = '<input type="url" class="photo-url flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-orange-400 outline-none" placeholder="https://i.imgur.com/your-image.jpg">' +
+        '<button type="button" onclick="previewPhoto(this)" class="bg-orange-100 text-orange-700 px-3 py-2 rounded-lg text-xs font-medium hover:bg-orange-200">Preview</button>' +
+        '<button type="button" onclick="this.parentNode.remove(); updatePhotoCount();" class="text-red-400 hover:text-red-600 px-2 text-sm">✕</button>';
+      document.getElementById('photoInputs').appendChild(div);
+      updatePhotoCount();
+    }
+
+    function previewPhoto(btn) {
+      const input = btn.parentNode.querySelector('.photo-url');
+      const url = input.value.trim();
+      if (!url) { alert('Please enter a URL first.'); return; }
+      const grid = document.getElementById('photoPreviewGrid');
+      const existing = grid.querySelector('[data-url="' + url + '"]');
+      if (existing) return;
+      const div = document.createElement('div');
+      div.className = 'relative aspect-square bg-gray-100 rounded-lg overflow-hidden';
+      div.setAttribute('data-url', url);
+      div.innerHTML = '<img src="' + url + '" class="w-full h-full object-cover" onerror="this.parentNode.innerHTML=\'<div class=\\"flex items-center justify-center h-full text-xs text-red-500 p-2 text-center\\">❌ Invalid image URL</div>\'">';
+      grid.appendChild(div);
+      updatePhotoCount();
+    }
+
+    function updatePhotoCount() {
+      const photos = Array.from(document.querySelectorAll('.photo-url')).map(i => i.value.trim()).filter(v => v.length > 0);
+      const cnt = document.getElementById('photoCount');
+      cnt.textContent = photos.length > 0 ? photos.length + ' photo' + (photos.length > 1 ? 's' : '') + ' added' : '';
+      cnt.className = photos.length > 0 ? 'text-xs text-green-600 font-medium' : 'text-xs text-gray-500';
+    }
+
     function resetForm() {
       document.getElementById('adForm').reset();
+      document.getElementById('photoPreviewGrid').innerHTML = '';
+      document.getElementById('photoCount').textContent = '';
       document.getElementById('adForm').classList.remove('hidden');
       document.getElementById('successMsg').classList.add('hidden');
     }
@@ -1712,6 +1897,13 @@ app.put('/api/admin/listings/:id/approve', async (c) => {
     const { DB } = c.env
     const id = parseInt(c.req.param('id'))
     const { note } = await c.req.json().catch(() => ({ note: '' }))
+    // Enforce photo requirement: cannot approve without photos
+    const listing = await DB.prepare(`SELECT photos FROM listings WHERE id=?`).bind(id).first() as any
+    if (!listing) return c.json({ error: 'Listing not found' }, 404)
+    const photos = JSON.parse(listing.photos || '[]')
+    if (!photos || photos.length === 0) {
+      return c.json({ error: 'Cannot approve: this listing has no photos. Ask the seller to add photos before approving.' }, 400)
+    }
     await DB.prepare(`
       UPDATE listings SET photo_status='approved', status='active', admin_note=?, rejection_reason=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?
     `).bind(note || null, id).run()
@@ -1801,6 +1993,52 @@ app.put('/api/admin/settings', async (c) => {
     if (!key || typeof value === 'undefined') return c.json({ error: 'key and value required' }, 400)
     await DB.prepare(`UPDATE site_settings SET value=?, updated_at=CURRENT_TIMESTAMP WHERE key=?`).bind(value, key).run()
     return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// POST /api/admin/change-password
+app.post('/api/admin/change-password', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    const { current_password, new_password } = await c.req.json()
+    if (!current_password || !new_password) return c.json({ error: 'Both fields required' }, 400)
+    if (new_password.length < 8) return c.json({ error: 'New password must be at least 8 characters' }, 400)
+    // Get current password hash
+    const user = await DB.prepare(`SELECT password_hash FROM users WHERE id=?`).bind(admin.userId).first() as any
+    if (!user) return c.json({ error: 'User not found' }, 404)
+    // Compare current password (base64 encoded with salt as per existing auth)
+    const expectedHash = btoa(current_password + 'bazaarpk_salt_2026')
+    if (user.password_hash !== expectedHash) return c.json({ error: 'Current password is incorrect' }, 400)
+    // Check new password strength
+    if (!/[A-Z]/.test(new_password)) return c.json({ error: 'New password must contain at least one uppercase letter' }, 400)
+    if (!/[0-9]/.test(new_password)) return c.json({ error: 'New password must contain at least one number' }, 400)
+    const newHash = btoa(new_password + 'bazaarpk_salt_2026')
+    await DB.prepare(`UPDATE users SET password_hash=? WHERE id=?`).bind(newHash, admin.userId).run()
+    // Revoke all sessions for security
+    await DB.prepare(`DELETE FROM sessions WHERE user_id=?`).bind(admin.userId).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// POST /api/admin/revoke-sessions
+app.post('/api/admin/revoke-sessions', async (c) => {
+  const admin = await requireAdmin(c)
+  if (!admin) return c.json({ error: 'Unauthorized' }, 401)
+  try {
+    const { DB } = c.env
+    // Get current token from header to preserve it
+    const authHeader = c.req.header('Authorization') || ''
+    const currentToken = authHeader.replace('Bearer ', '').trim()
+    // Delete all sessions except current
+    const result = await DB.prepare(`DELETE FROM sessions WHERE user_id=? AND token!=?`)
+      .bind(admin.userId, currentToken).run()
+    return c.json({ success: true, revoked: result.meta?.changes || 0 })
   } catch (e: any) {
     return c.json({ error: e?.message }, 500)
   }
@@ -2014,6 +2252,7 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
               ['listings', '📋', 'All Listings'],
               ['users', '👥', 'Users'],
               ['settings', '⚙️', 'Site Settings'],
+              ['security', '🔐', 'Security'],
             ].map(([tab, icon, label]) => `
               <button onclick="switchTab('${tab}')" id="tab-${tab}"
                 class="tab-btn flex items-center gap-1.5 px-4 py-3.5 text-sm font-medium border-b-2 border-transparent text-gray-500 hover:text-gray-700 whitespace-nowrap transition-colors">
@@ -2117,6 +2356,41 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
             </div>
           </div>
 
+          <!-- SECURITY TAB -->
+          <div id="tab-content-security" class="tab-content hidden">
+            <h2 class="font-bold text-gray-900 mb-6">🔐 Security Settings</h2>
+            <div class="max-w-lg">
+              <!-- Change Password -->
+              <div class="bg-white rounded-xl border border-gray-100 p-6 shadow-sm mb-4">
+                <h3 class="font-bold text-gray-800 mb-1">🔑 Change Admin Password</h3>
+                <p class="text-xs text-gray-500 mb-4">Use a strong password with uppercase, numbers and symbols.</p>
+                <div class="space-y-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-gray-600 mb-1">Current Password</label>
+                    <input id="pwCurrent" type="password" class="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Enter current password">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-gray-600 mb-1">New Password</label>
+                    <input id="pwNew" type="password" class="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Min 8 chars, include uppercase & numbers">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-gray-600 mb-1">Confirm New Password</label>
+                    <input id="pwConfirm" type="password" class="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Repeat new password">
+                  </div>
+                  <div id="pwMsg" class="text-sm hidden"></div>
+                  <button onclick="changeAdminPassword()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-xl text-sm transition-colors">Update Password</button>
+                </div>
+              </div>
+              <!-- Active Sessions -->
+              <div class="bg-white rounded-xl border border-gray-100 p-6 shadow-sm">
+                <h3 class="font-bold text-gray-800 mb-1">🖥️ Active Sessions</h3>
+                <p class="text-xs text-gray-500 mb-4">Sign out of all other devices for security.</p>
+                <button onclick="revokeAllSessions()" class="bg-red-50 hover:bg-red-100 text-red-600 font-semibold py-2.5 px-5 rounded-xl text-sm border border-red-200 transition-colors">Sign Out All Other Sessions</button>
+                <div id="sessionMsg" class="text-sm mt-3 hidden"></div>
+              </div>
+            </div>
+          </div>
+
         </div><!-- end max-w-7xl -->
       </div><!-- end adminContent -->
     </div>
@@ -2199,6 +2473,7 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
       else if (tab === 'listings') loadAllListings();
       else if (tab === 'users') loadUsers();
       else if (tab === 'settings') loadSettings();
+      // 'security' and 'overview' need no loader
     }
 
     function formatPrice(p) {
@@ -2522,6 +2797,81 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
       // Clear admin cookie
       document.cookie = 'admin_token=; path=/; max-age=0';
       window.location.href = '/admin/login';
+    }
+
+    // CHANGE ADMIN PASSWORD
+    async function changeAdminPassword() {
+      const current = document.getElementById('pwCurrent').value.trim();
+      const newPw = document.getElementById('pwNew').value.trim();
+      const confirm = document.getElementById('pwConfirm').value.trim();
+      const msg = document.getElementById('pwMsg');
+      msg.className = 'text-sm mt-2';
+      if (!current || !newPw || !confirm) {
+        msg.textContent = '⚠️ All fields are required.';
+        msg.className = 'text-sm mt-2 text-orange-500';
+        msg.classList.remove('hidden');
+        return;
+      }
+      if (newPw.length < 8) {
+        msg.textContent = '⚠️ New password must be at least 8 characters.';
+        msg.className = 'text-sm mt-2 text-orange-500';
+        msg.classList.remove('hidden');
+        return;
+      }
+      if (newPw !== confirm) {
+        msg.textContent = '❌ New passwords do not match.';
+        msg.className = 'text-sm mt-2 text-red-500';
+        msg.classList.remove('hidden');
+        return;
+      }
+      msg.textContent = 'Updating...';
+      msg.className = 'text-sm mt-2 text-gray-400';
+      msg.classList.remove('hidden');
+      try {
+        const res = await fetch('/api/admin/change-password', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ current_password: current, new_password: newPw })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          msg.textContent = '✅ Password updated successfully! Please sign in again.';
+          msg.className = 'text-sm mt-2 text-green-600';
+          document.getElementById('pwCurrent').value = '';
+          document.getElementById('pwNew').value = '';
+          document.getElementById('pwConfirm').value = '';
+          setTimeout(() => adminLogout(), 2500);
+        } else {
+          msg.textContent = '❌ ' + (data.error || 'Failed to update password');
+          msg.className = 'text-sm mt-2 text-red-500';
+        }
+      } catch(e) {
+        msg.textContent = '❌ Network error. Please try again.';
+        msg.className = 'text-sm mt-2 text-red-500';
+      }
+    }
+
+    // REVOKE ALL SESSIONS
+    async function revokeAllSessions() {
+      if (!confirm('Sign out of all other active sessions?')) return;
+      const msg = document.getElementById('sessionMsg');
+      msg.textContent = 'Revoking sessions...';
+      msg.className = 'text-sm mt-3 text-gray-400';
+      msg.classList.remove('hidden');
+      try {
+        const res = await fetch('/api/admin/revoke-sessions', { method: 'POST', headers: authHeaders() });
+        const data = await res.json();
+        if (res.ok) {
+          msg.textContent = '✅ All other sessions have been revoked (' + (data.revoked || 0) + ' sessions).';
+          msg.className = 'text-sm mt-3 text-green-600';
+        } else {
+          msg.textContent = '❌ ' + (data.error || 'Failed');
+          msg.className = 'text-sm mt-3 text-red-500';
+        }
+      } catch(e) {
+        msg.textContent = '❌ Network error.';
+        msg.className = 'text-sm mt-3 text-red-500';
+      }
     }
 
     // Close modals on backdrop click
