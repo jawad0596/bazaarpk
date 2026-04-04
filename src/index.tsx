@@ -310,8 +310,14 @@ app.get('/api/listings/:id', async (c) => {
     const id = parseInt(c.req.param('id'))
     if (isNaN(id)) return c.json({ error: 'Invalid listing ID' }, 400)
 
-    // Increment views
-    await DB.prepare(`UPDATE listings SET views = views + 1 WHERE id = ?`).bind(id).run()
+    // Check if the requester is the owner (allows seeing own pending ads)
+    const auth = c.req.header('Authorization')
+    const token = auth?.replace('Bearer ', '').trim()
+    let requestingUserId: number | null = null
+    if (token) {
+      const sess = await DB.prepare(`SELECT user_id FROM sessions WHERE token=? AND expires_at>datetime('now')`).bind(token).first<any>()
+      if (sess) requestingUserId = sess.user_id
+    }
 
     const row = await DB.prepare(`
       SELECT l.*, (u.first_name || ' ' || u.last_name) as seller_name, u.phone as seller_phone, u.city as seller_city,
@@ -320,10 +326,21 @@ app.get('/api/listings/:id', async (c) => {
              NULL as seller_rating, 0 as seller_reviews
       FROM listings l
       JOIN users u ON l.user_id = u.id
-      WHERE l.id = ? AND l.status = 'active' AND l.photo_status = 'approved'
+      WHERE l.id = ?
     `).bind(id).first<any>()
 
     if (!row) return c.json({ error: 'Listing not found' }, 404)
+
+    // Non-owners can only see active+approved listings
+    const isOwner = requestingUserId !== null && row.user_id === requestingUserId
+    if (!isOwner && (row.status !== 'active' || row.photo_status !== 'approved')) {
+      return c.json({ error: 'Listing not found' }, 404)
+    }
+
+    // Only increment views for public (approved) listings
+    if (row.status === 'active' && row.photo_status === 'approved') {
+      await DB.prepare(`UPDATE listings SET views = views + 1 WHERE id = ?`).bind(id).run()
+    }
 
     return c.json({
       ...row,
@@ -1958,14 +1975,31 @@ app.get('/listings/:id', async (c) => {
     }
     async function loadListing() {
       const container = document.getElementById('listingContainer');
+      const _token = localStorage.getItem('bazaarpk_token');
+      const _user  = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
       try {
-        const res = await fetch('/api/listings/${id}');
-        if (!res.ok) { container.innerHTML = '<div class="text-center py-20"><p class="text-5xl mb-3">😕</p><p class="text-gray-500 text-lg font-medium">Listing not found</p><a href="/listings" class="mt-4 inline-block text-green-600 hover:underline">Back to listings</a></div>'; return; }
+        const headers = _token ? { 'Authorization': 'Bearer ' + _token } : {};
+        const res = await fetch('/api/listings/${id}', { headers });
+        if (!res.ok) {
+          container.innerHTML = '<div class="text-center py-20"><p class="text-5xl mb-3">😕</p><p class="text-gray-500 text-lg font-medium">Listing not found</p><a href="/listings" class="mt-4 inline-block text-green-600 hover:underline">Back to listings</a></div>';
+          return;
+        }
         const l = await res.json();
         document.title = l.title + ' – BazaarPK';
+
+        // Show pending/rejected banner for owner
+        const isOwner = _user && _user.id === l.seller_id;
+        let statusBanner = '';
+        if (isOwner && l.photo_status === 'pending_review') {
+          statusBanner = '<div class="bg-amber-50 border border-amber-300 rounded-xl px-5 py-4 mb-5 flex items-start gap-3"><span class="text-2xl">⏳</span><div><p class="font-bold text-amber-800">Your ad is under review</p><p class="text-sm text-amber-700 mt-0.5">Our team will review your listing within 24 hours. Once approved, it will appear publicly in Browse.</p></div></div>';
+        } else if (isOwner && l.photo_status === 'rejected') {
+          statusBanner = '<div class="bg-red-50 border border-red-300 rounded-xl px-5 py-4 mb-5 flex items-start gap-3"><span class="text-2xl">❌</span><div><p class="font-bold text-red-800">Ad rejected</p><p class="text-sm text-red-700 mt-0.5">' + (l.rejection_reason || 'Please review our guidelines and repost.') + '</p></div></div>';
+        }
+
         const since = l.member_since ? new Date(l.member_since).toLocaleDateString('en-PK', {month:'long',year:'numeric'}) : 'Recently';
         const expiryDate = l.expires_at ? new Date(l.expires_at).toLocaleDateString('en-PK', {day:'numeric',month:'short',year:'numeric'}) : 'N/A';
         container.innerHTML = \`
+          \${statusBanner}
           <div class="mb-4"><a href="/listings" class="text-sm text-green-600 hover:underline">← Back to listings</a> <span class="text-gray-300 mx-2">|</span> <span class="text-sm text-gray-500">\${l.category}</span></div>
           <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div class="lg:col-span-2">
@@ -2217,12 +2251,16 @@ app.get('/post-ad', (c) => {
         <a href="/login?redirect=/post-ad" class="inline-block bg-green-600 text-white font-semibold px-6 py-2.5 rounded-xl hover:bg-green-700 transition-colors">Sign In to Continue</a>
       </div>
       <div id="postForm" class="hidden">
-        <div id="successMsg" class="hidden bg-green-50 border border-green-200 rounded-xl p-5 mb-5 text-center">
-          <p class="text-2xl mb-2">🎉</p>
-          <p class="text-green-800 font-bold text-lg">Ad Posted Successfully!</p>
-          <div class="flex gap-3 justify-center mt-4">
-            <a id="viewAdLink" href="#" class="bg-green-600 text-white font-semibold px-5 py-2.5 rounded-xl hover:bg-green-700 text-sm">View Your Ad</a>
-            <button onclick="resetForm()" class="border border-gray-200 text-gray-700 font-medium px-5 py-2.5 rounded-xl hover:bg-gray-50 text-sm">Post Another</button>
+        <div id="successMsg" class="hidden bg-green-50 border border-green-200 rounded-xl p-6 mb-5 text-center">
+          <p class="text-3xl mb-2">🎉</p>
+          <p class="text-green-800 font-bold text-lg">Ad Submitted Successfully!</p>
+          <p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 mt-3 mb-2">
+            ⏳ <strong>Under review</strong> — Our team will review and approve your ad within 24 hours. Once approved, it will appear publicly in Browse.
+          </p>
+          <p class="text-xs text-gray-500 mb-4">Redirecting to your dashboard in 3 seconds…</p>
+          <div class="flex gap-3 justify-center flex-wrap">
+            <a href="/dashboard" class="bg-green-600 text-white font-semibold px-5 py-2.5 rounded-xl hover:bg-green-700 text-sm">Go to My Dashboard Now</a>
+            <button onclick="resetForm()" class="border border-gray-200 text-gray-700 font-medium px-5 py-2.5 rounded-xl hover:bg-gray-50 text-sm">Post Another Ad</button>
           </div>
         </div>
         <div id="errorMsg" class="hidden bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3 mb-5"></div>
@@ -2518,8 +2556,10 @@ app.get('/post-ad', (c) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to post ad');
         document.getElementById('adForm').classList.add('hidden');
-        document.getElementById('viewAdLink').href = '/listings/' + data.id;
         document.getElementById('successMsg').classList.remove('hidden');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        // Auto-redirect to dashboard after 3 seconds
+        setTimeout(function(){ window.location.href = '/dashboard'; }, 3000);
       } catch(err) {
         errDiv.textContent = err.message;
         errDiv.classList.remove('hidden');
@@ -2566,7 +2606,7 @@ app.get('/dashboard', (c) => {
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-7">
           <div class="bg-white rounded-xl border border-gray-100 p-4 text-center">
             <div id="statAds" class="text-2xl font-extrabold text-green-600">-</div>
-            <div class="text-xs text-gray-500 mt-1">Active Ads</div>
+            <div class="text-xs text-gray-500 mt-1">Total Ads</div>
           </div>
           <div class="bg-white rounded-xl border border-gray-100 p-4 text-center">
             <div id="statViews" class="text-2xl font-extrabold text-blue-600">-</div>
@@ -2616,10 +2656,9 @@ app.get('/dashboard', (c) => {
         });
         const data = await res.json();
         const items = data.items || [];
-        const active = items.filter(i => i.status === 'active');
         const totalViews = items.reduce((s, i) => s + (i.views || 0), 0);
         const totalSaves = items.reduce((s, i) => s + (i.saves || 0), 0);
-        document.getElementById('statAds').textContent = active.length;
+        document.getElementById('statAds').textContent = items.length;
         document.getElementById('statViews').textContent = totalViews;
         document.getElementById('statSaves').textContent = totalSaves;
         document.getElementById('statRating').textContent = user.rating ? user.rating.toFixed(1) : 'New';
@@ -2628,18 +2667,27 @@ app.get('/dashboard', (c) => {
           document.getElementById('myListings').innerHTML = '<div class="text-center py-10"><p class="text-4xl mb-3">📋</p><p class="text-gray-500 mb-4">You have not posted any ads yet</p><a href="/post-ad" class="inline-block bg-green-600 text-white font-semibold px-5 py-2.5 rounded-xl hover:bg-green-700 text-sm">Post Your First Ad</a></div>';
           return;
         }
+        const statusBadge = (s) => {
+          if (s === 'active') return '<span class="bg-green-100 text-green-700 text-xs font-semibold px-2 py-0.5 rounded-full">✓ Active</span>';
+          if (s === 'pending') return '<span class="bg-amber-100 text-amber-700 text-xs font-semibold px-2 py-0.5 rounded-full">⏳ Pending Review</span>';
+          if (s === 'rejected') return '<span class="bg-red-100 text-red-700 text-xs font-semibold px-2 py-0.5 rounded-full">✗ Rejected</span>';
+          if (s === 'sold') return '<span class="bg-blue-100 text-blue-700 text-xs font-semibold px-2 py-0.5 rounded-full">✓ Sold</span>';
+          if (s === 'expired') return '<span class="bg-gray-100 text-gray-500 text-xs font-semibold px-2 py-0.5 rounded-full">Expired</span>';
+          return '<span class="bg-gray-100 text-gray-600 text-xs font-semibold px-2 py-0.5 rounded-full">' + s + '</span>';
+        };
+        const catIcons = {"Mobiles":"📱","Cars":"🚗","Property":"🏠","Electronics":"💻","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"};
         document.getElementById('myListings').innerHTML = items.map(l => \`
           <div class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
-            <div class="w-12 h-12 bg-gray-100 rounded-lg flex items-center justify-center text-xl flex-shrink-0">\${{"Mobiles":"📱","Cars":"🚗","Property":"🏠","Electronics":"💻","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"}[l.category]||'📦'}</div>
+            <div class="w-12 h-12 bg-gray-100 rounded-lg flex items-center justify-center text-xl flex-shrink-0">\${catIcons[l.category]||'📦'}</div>
             <div class="flex-1 min-w-0">
-              <a href="/listings/\${l.id}" class="font-semibold text-gray-900 text-sm hover:text-green-600 block truncate">\${l.title}</a>
-              <div class="flex items-center gap-3 mt-0.5 text-xs text-gray-400">
-                <span class="font-semibold text-green-600">\${formatPrice(l.price)}</span>
-                <span>👁 \${l.views||0} views</span>
-                <span class="\${l.status==='active'?'text-green-600':'text-red-500'} font-medium">\${l.status}</span>
+              <p class="font-semibold text-gray-900 text-sm truncate">\${l.title}</p>
+              <div class="flex items-center gap-3 mt-1 flex-wrap">
+                <span class="font-semibold text-green-600 text-xs">\${formatPrice(l.price)}</span>
+                <span class="text-xs text-gray-400">👁 \${l.views||0}</span>
+                \${statusBadge(l.status)}
               </div>
             </div>
-            <a href="/listings/\${l.id}" class="text-xs text-green-600 hover:underline flex-shrink-0">View →</a>
+            \${l.status === 'active' ? \`<a href="/listings/\${l.id}" class="text-xs text-green-600 hover:underline flex-shrink-0 font-medium">View →</a>\` : ''}
           </div>\`).join('');
       } catch(e) {
         document.getElementById('myListings').innerHTML = '<p class="text-center text-red-500 py-8 text-sm">Error loading your listings</p>';
