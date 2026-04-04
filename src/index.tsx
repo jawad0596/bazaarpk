@@ -642,6 +642,12 @@ const baseHtml = (title: string, body: string, extraHead = '') => `<!DOCTYPE htm
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${title} – BazaarPK</title>
   <meta name="description" content="BazaarPK – Pakistan's safest and most trusted online marketplace. Buy, sell and discover amazing deals.">
+  <!-- Favicon: inline SVG – BazaarPK badge icon -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%231a237e'/%3E%3Cstop offset='100%25' stop-color='%23e65100'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='3' y='3' width='26' height='26' rx='6' fill='%231a237e'/%3E%3Cpath d='M8 13h16l-1.5 11a2 2 0 01-2 1.8H11.5a2 2 0 01-2-1.8L8 13z' fill='white' opacity='.95'/%3E%3Cpath d='M12 13v-2a4 4 0 018 0v2' stroke='%23ff6b2b' stroke-width='2' stroke-linecap='round' fill='none'/%3E%3Cpath d='M16 17l1 2.5h2.5l-2 1.5.8 2.5-2.3-1.5-2.3 1.5.8-2.5-2-1.5H15z' fill='%23ff6b2b'/%3E%3C/svg%3E">
+  <link rel="alternate icon" type="image/png" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a237e'/%3E%3Cpath d='M8 13h16l-1.5 11a2 2 0 01-2 1.8H11.5a2 2 0 01-2-1.8L8 13z' fill='white'/%3E%3Cpath d='M12 13v-2a4 4 0 018 0v2' stroke='%23ff6b2b' stroke-width='2' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
+  <!-- Apple touch icon for iOS home screen -->
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%231a237e'/%3E%3Crect x='15' y='15' width='150' height='150' rx='30' fill='%23162270'/%3E%3Cpath d='M45 75h90l-8 62a11 11 0 01-11 10H64a11 11 0 01-11-10z' fill='white' opacity='.95'/%3E%3Cpath d='M68 75V64a22 22 0 0144 0v11' stroke='%23ff6b2b' stroke-width='11' stroke-linecap='round' fill='none'/%3E%3Cpath d='M90 95l5 14h14l-11 8.5 4.5 14-12.5-8.5-12.5 8.5 4.5-14L71 109h14z' fill='%23ff6b2b'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#1a237e">
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
