@@ -3518,6 +3518,8 @@ app.get('/api/admin/login-audit', async (c) => {
 
 // ─── ADMIN LOGIN PAGE (clears all sessions, fresh login) ─────────────────────
 app.get('/admin/login', (c) => {
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate')
+  c.header('Pragma', 'no-cache')
   return c.html(baseHtml('Admin Login', `
     <div class="min-h-screen bg-gray-900 flex items-center justify-center px-4">
       <div class="w-full max-w-sm">
@@ -3596,8 +3598,12 @@ app.get('/admin/login', (c) => {
     </div>
 
     <script>
+    // Always start fresh — clear everything
     localStorage.clear();
     sessionStorage.clear();
+    // Force step 1 visible, step 2 hidden on every load
+    document.getElementById('step1').classList.remove('hidden');
+    document.getElementById('step2').classList.add('hidden');
 
     var _failCount = 0;
     var _blockedUntil = 0;
@@ -3682,6 +3688,10 @@ app.get('/admin/login', (c) => {
       if (!otp || otp.length !== 6 || !/^\d{6}$/.test(otp)) {
         showOtpErr('Please enter the 6-digit code from your Authenticator app.'); return;
       }
+      if (!_tempToken) {
+        // No temp token — session was lost, go back to step 1
+        backToStep1(); return;
+      }
       otpErr.classList.add('hidden');
       btn.disabled = true;
       btn.textContent = 'Verifying...';
@@ -3693,7 +3703,13 @@ app.get('/admin/login', (c) => {
         });
         const data = await res.json();
         if (!res.ok) {
-          showOtpErr(data.error || 'Invalid code. Please try again.');
+          // If session expired, auto-redirect to step 1
+          if (res.status === 401 && (data.error || '').includes('expired')) {
+            showOtpErr('Session expired. Please sign in again.');
+            setTimeout(backToStep1, 2000);
+          } else {
+            showOtpErr(data.error || 'Invalid code. Please try again.');
+          }
           btn.disabled = false; btn.textContent = 'Verify & Sign In';
           document.getElementById('otpCode').value = '';
           document.getElementById('otpCode').focus();
