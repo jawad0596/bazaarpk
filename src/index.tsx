@@ -55,6 +55,64 @@ function parsePhotos(raw: string | null): string[] {
 
 // ─── SECURITY HELPERS ────────────────────────────────────────────────────────
 
+// ─── EMAIL OTP HELPER ────────────────────────────────────────────────────────
+
+function generateOtpCode(): string {
+  // Cryptographically random 6-digit code
+  const arr = new Uint32Array(1)
+  crypto.getRandomValues(arr)
+  return String(arr[0] % 1000000).padStart(6, '0')
+}
+
+async function sendOtpEmail(email: string, code: string, purpose: 'email_verify' | 'login' = 'email_verify'): Promise<boolean> {
+  const subject = purpose === 'email_verify'
+    ? 'Verify your BazaarPK email address'
+    : 'Your BazaarPK login OTP'
+
+  const heading = purpose === 'email_verify'
+    ? '✅ Verify Your Email Address'
+    : '🔐 Your Login OTP'
+
+  const bodyMsg = purpose === 'email_verify'
+    ? 'You registered on BazaarPK. Enter the code below to verify your email and activate your account.'
+    : 'Enter this code to complete your sign-in.'
+
+  try {
+    const res = await fetch('https://api.mailchannels.net/tx/v1/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        personalizations: [{ to: [{ email }] }],
+        from: { email: 'noreply@bazaarpk.com', name: 'BazaarPK' },
+        subject,
+        content: [{
+          type: 'text/html',
+          value: `
+            <div style="font-family:Arial,sans-serif;max-width:500px;margin:0 auto;background:#f9fafb;padding:24px;border-radius:12px;">
+              <div style="background:#16a34a;padding:20px 24px;border-radius:8px 8px 0 0;text-align:center;">
+                <h1 style="color:white;margin:0;font-size:22px;">Bazaar<span style="color:#bbf7d0;">PK</span></h1>
+              </div>
+              <div style="background:white;padding:28px;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 8px 8px;text-align:center;">
+                <h2 style="color:#111827;margin-top:0;">${heading}</h2>
+                <p style="color:#4b5563;font-size:15px;">${bodyMsg}</p>
+                <div style="background:#f0fdf4;border:2px dashed #16a34a;border-radius:12px;padding:20px;margin:20px 0;">
+                  <span style="font-size:40px;font-weight:900;letter-spacing:12px;color:#15803d;font-family:monospace;">${code}</span>
+                </div>
+                <p style="color:#6b7280;font-size:13px;">This code expires in <strong>10 minutes</strong>. Do not share it with anyone.</p>
+                <p style="color:#9ca3af;font-size:12px;margin-top:20px;">If you did not request this, please ignore this email.</p>
+              </div>
+            </div>
+          `
+        }]
+      })
+    })
+    return res.ok || res.status === 202
+  } catch (e) {
+    console.error('sendOtpEmail failed:', e)
+    return false
+  }
+}
+
 // SHA-256 password hashing using Web Crypto API (available in Cloudflare Workers)
 async function hashPassword(password: string): Promise<string> {
   const salt = 'bazaarpk$2026$sec'
@@ -554,18 +612,34 @@ app.post('/api/auth/register', async (c) => {
     const firstName = nameParts[0]
     const lastName  = nameParts.slice(1).join(' ') || '.'
 
+    // Insert user with email_verified=0, is_active=0 (pending email verification)
     const result = await DB.prepare(`
-      INSERT INTO users (first_name, last_name, email, phone, password_hash, city) VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO users (first_name, last_name, email, phone, password_hash, city, email_verified, is_active) VALUES (?, ?, ?, ?, ?, ?, 0, 0)
     `).bind(firstName, lastName, email, phone, hash, city).run()
 
     const userId = result.meta.last_row_id
-    const token  = crypto.randomUUID()
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
-    await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at) VALUES (?, ?, ?)`)
-      .bind(userId, token, expiresAt).run()
+    // Generate and send OTP
+    const otpCode = generateOtpCode()
+    const otpExpiry = new Date(Date.now() + 10 * 60 * 1000).toISOString() // 10 minutes
 
-    return c.json({ token, user: { id: userId, name, email, city } }, 201)
+    // Invalidate any old OTPs for this email
+    await DB.prepare(`UPDATE otp_codes SET used=1 WHERE email=? AND purpose='email_verify'`).bind(email).run()
+
+    await DB.prepare(`INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, 'email_verify', ?)`)
+      .bind(email, otpCode, otpExpiry).run()
+
+    const sent = await sendOtpEmail(email, otpCode, 'email_verify')
+
+    return c.json({
+      success: true,
+      requiresVerification: true,
+      email,
+      message: sent
+        ? 'Account created! Check your email for the 6-digit verification code.'
+        : 'Account created. Email delivery may be delayed — check spam or try resending.',
+      userId
+    }, 201)
   } catch (e: any) {
     console.error('POST /api/auth/register error:', e)
     return c.json({ error: 'Registration failed' }, 500)
@@ -592,7 +666,7 @@ app.post('/api/auth/login', async (c) => {
 
     const hash = await hashPassword(password)
     const user = await DB.prepare(`
-      SELECT id, (first_name || ' ' || last_name) as name, email, city, avatar_url as avatar, cnic_verified, is_admin
+      SELECT id, (first_name || ' ' || last_name) as name, email, city, avatar_url as avatar, cnic_verified, is_admin, email_verified, is_active
       FROM users WHERE email = ? AND password_hash = ?
     `).bind(email, hash).first<any>()
 
@@ -601,6 +675,23 @@ app.post('/api/auth/login', async (c) => {
       await auditLog(DB, c, 'login_failed', null, email, 'Invalid credentials')
       // Generic message — never reveal whether email exists
       return c.json({ error: 'Invalid email or password' }, 401)
+    }
+
+    // ── Email verification check ──
+    if (!user.email_verified || !user.is_active) {
+      // Resend a fresh OTP so they can verify
+      const otpCode = generateOtpCode()
+      const otpExpiry = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+      await DB.prepare(`UPDATE otp_codes SET used=1 WHERE email=? AND purpose='email_verify'`).bind(email).run()
+      await DB.prepare(`INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, 'email_verify', ?)`)
+        .bind(email, otpCode, otpExpiry).run()
+      await sendOtpEmail(email, otpCode, 'email_verify')
+      return c.json({
+        error: 'Email not verified',
+        requiresVerification: true,
+        email,
+        message: 'Your email address is not verified. A new verification code has been sent to your email.'
+      }, 403)
     }
 
     // ── Success: clear failed attempts, issue token ──
@@ -632,6 +723,102 @@ app.post('/api/auth/logout', async (c) => {
     return c.json({ success: true })
   } catch {
     return c.json({ success: true })
+  }
+})
+
+// ─── API: EMAIL OTP VERIFICATION ─────────────────────────────────────────────
+
+// POST /api/auth/send-otp — resend a verification OTP
+app.post('/api/auth/send-otp', async (c) => {
+  try {
+    const { DB } = c.env
+    const body = await c.req.json()
+    const email = sanitize(body.email, 254).toLowerCase()
+    if (!email) return c.json({ error: 'Email required' }, 400)
+
+    const user = await DB.prepare(`SELECT id, email_verified FROM users WHERE email=?`).bind(email).first<any>()
+    if (!user) return c.json({ error: 'No account found with this email' }, 404)
+    if (user.email_verified) return c.json({ error: 'Email already verified' }, 400)
+
+    // Rate limit: max 3 OTPs per 10 minutes per email
+    const recentCount = await DB.prepare(`
+      SELECT COUNT(*) as cnt FROM otp_codes
+      WHERE email=? AND purpose='email_verify' AND created_at > datetime('now','-10 minutes') AND used=0
+    `).bind(email).first<any>()
+    if (recentCount?.cnt >= 3) {
+      return c.json({ error: 'Too many OTP requests. Please wait 10 minutes.' }, 429)
+    }
+
+    const otpCode = generateOtpCode()
+    const otpExpiry = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+    await DB.prepare(`UPDATE otp_codes SET used=1 WHERE email=? AND purpose='email_verify'`).bind(email).run()
+    await DB.prepare(`INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, 'email_verify', ?)`)
+      .bind(email, otpCode, otpExpiry).run()
+
+    const sent = await sendOtpEmail(email, otpCode, 'email_verify')
+    return c.json({
+      success: true,
+      message: sent ? 'Verification code sent to your email.' : 'Code generated. Email may be delayed — check spam folder.'
+    })
+  } catch (e: any) {
+    console.error('POST /api/auth/send-otp error:', e)
+    return c.json({ error: 'Failed to send OTP' }, 500)
+  }
+})
+
+// POST /api/auth/verify-otp — verify the OTP and activate the account
+app.post('/api/auth/verify-otp', async (c) => {
+  try {
+    const { DB } = c.env
+    const body = await c.req.json()
+    const email = sanitize(body.email, 254).toLowerCase()
+    const code  = sanitize(body.code, 10).replace(/\s/g, '')
+
+    if (!email || !code) return c.json({ error: 'Email and code required' }, 400)
+    if (!/^\d{6}$/.test(code)) return c.json({ error: 'Invalid code format' }, 400)
+
+    // Look up the latest unused, unexpired OTP for this email
+    const otp = await DB.prepare(`
+      SELECT id, code FROM otp_codes
+      WHERE email=? AND purpose='email_verify' AND used=0 AND expires_at > datetime('now')
+      ORDER BY created_at DESC LIMIT 1
+    `).bind(email).first<any>()
+
+    if (!otp) {
+      return c.json({ error: 'Code expired or not found. Please request a new code.' }, 400)
+    }
+
+    if (otp.code !== code) {
+      return c.json({ error: 'Incorrect code. Please check your email and try again.' }, 400)
+    }
+
+    // Mark OTP as used
+    await DB.prepare(`UPDATE otp_codes SET used=1 WHERE id=?`).bind(otp.id).run()
+
+    // Activate the user account
+    await DB.prepare(`
+      UPDATE users SET email_verified=1, is_active=1, updated_at=datetime('now') WHERE email=?
+    `).bind(email).run()
+
+    // Create a login session for the user
+    const user = await DB.prepare(`
+      SELECT id, (first_name || ' ' || last_name) as name, email, city, avatar_url as avatar, cnic_verified, is_admin
+      FROM users WHERE email=?
+    `).bind(email).first<any>()
+
+    if (!user) return c.json({ error: 'Account not found after verification' }, 500)
+
+    const token = crypto.randomUUID()
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at) VALUES (?, ?, ?)`)
+      .bind(user.id, token, expiresAt).run()
+
+    await auditLog(DB, c, 'email_verified', user.id, email, 'Email verified via OTP')
+
+    return c.json({ success: true, token, user, message: 'Email verified! Welcome to BazaarPK.' })
+  } catch (e: any) {
+    console.error('POST /api/auth/verify-otp error:', e)
+    return c.json({ error: 'Verification failed' }, 500)
   }
 })
 
@@ -2391,12 +2578,18 @@ app.get('/login', (c) => {
       btn.disabled = true; btn.textContent = 'Signing in...';
       errDiv.classList.add('hidden');
       try {
+        const emailVal = document.getElementById('email').value;
         const res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ email: document.getElementById('email').value, password: document.getElementById('password').value })
+          body: JSON.stringify({ email: emailVal, password: document.getElementById('password').value })
         });
         const data = await res.json();
+        if (res.status === 403 && data.requiresVerification) {
+          // Redirect to email verification page
+          window.location.href = '/verify-email?email=' + encodeURIComponent(data.email || emailVal);
+          return;
+        }
         if (!res.ok) throw new Error(data.error || 'Login failed');
         localStorage.setItem('bazaarpk_token', data.token);
         localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
@@ -2488,9 +2681,8 @@ app.get('/register', (c) => {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Registration failed');
-        localStorage.setItem('bazaarpk_token', data.token);
-        localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
-        window.location.href = '/dashboard';
+        // Redirect to email verification page
+        window.location.href = '/verify-email?email=' + encodeURIComponent(data.email) + '&new=1';
       } catch(err) {
         errDiv.textContent = err.message;
         errDiv.classList.remove('hidden');
@@ -2500,6 +2692,171 @@ app.get('/register', (c) => {
     if (localStorage.getItem('bazaarpk_token')) window.location.href = '/dashboard';
     </script>
   `))
+})
+
+// ─── EMAIL VERIFICATION PAGE ──────────────────────────────────────────────────
+app.get('/verify-email', (c) => {
+  return c.html(baseHtml('Verify Your Email', `
+    ${navHtml()}
+    <div class="min-h-screen flex items-center justify-center px-4 py-12">
+      <div class="w-full max-w-md">
+        <div class="text-center mb-8">
+          <div class="inline-flex items-center gap-2 mb-4">
+            <div class="w-10 h-10 bg-green-600 rounded-xl flex items-center justify-center">
+              <span class="text-white font-bold text-lg">B</span>
+            </div>
+            <span class="text-2xl font-bold">Bazaar<span class="text-green-600">PK</span></span>
+          </div>
+          <div class="text-5xl mb-3">📧</div>
+          <h1 class="text-2xl font-bold text-gray-900">Verify Your Email</h1>
+          <p class="text-gray-500 text-sm mt-1" id="subTitle">Enter the 6-digit code sent to your email</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-8">
+          <div id="successMsg" class="hidden bg-green-50 border border-green-200 text-green-800 text-sm rounded-lg px-4 py-3 mb-5 text-center"></div>
+          <div id="errorMsg" class="hidden bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3 mb-5"></div>
+          <div id="infoMsg" class="bg-blue-50 border border-blue-200 text-blue-800 text-sm rounded-lg px-4 py-3 mb-5 text-center hidden"></div>
+
+          <div class="text-center mb-5">
+            <p class="text-sm text-gray-600">Code sent to:</p>
+            <p class="font-semibold text-gray-900 text-sm" id="emailDisplay"></p>
+          </div>
+
+          <div class="mb-5">
+            <label class="block text-sm font-semibold text-gray-700 mb-2 text-center">Verification Code</label>
+            <input type="text" id="otpInput" maxlength="6" inputmode="numeric" pattern="[0-9]*"
+              class="w-full border-2 border-gray-200 rounded-xl px-4 py-4 text-3xl font-mono tracking-widest text-center focus:ring-2 focus:ring-green-500 focus:border-green-500 outline-none"
+              placeholder="000000" autocomplete="one-time-code">
+            <p class="text-xs text-gray-400 mt-2 text-center">The code expires in 10 minutes</p>
+          </div>
+
+          <button id="verifyBtn" onclick="doVerify()"
+            class="w-full bg-green-600 text-white font-bold py-3 rounded-xl hover:bg-green-700 transition-colors mb-4">
+            Verify Email & Continue
+          </button>
+
+          <div class="text-center">
+            <p class="text-sm text-gray-500 mb-2">Didn't receive the code?</p>
+            <button id="resendBtn" onclick="doResend()"
+              class="text-green-600 font-semibold text-sm hover:underline disabled:opacity-50 disabled:no-underline" id="resendBtn">
+              Resend Code
+            </button>
+            <span id="resendTimer" class="text-gray-400 text-sm hidden ml-2"></span>
+          </div>
+        </div>
+        <p class="text-center text-xs text-gray-400 mt-4">
+          Wrong email? <a href="/register" class="text-green-600 hover:underline">Register again</a>
+          &nbsp;·&nbsp; Already verified? <a href="/login" class="text-green-600 hover:underline">Sign in</a>
+        </p>
+      </div>
+    </div>
+    ${footerHtml}
+    <script>
+    const params = new URLSearchParams(window.location.search);
+    const emailParam = params.get('email') || '';
+    const isNew = params.get('new') === '1';
+    document.getElementById('emailDisplay').textContent = emailParam;
+    if (isNew) {
+      document.getElementById('infoMsg').textContent = '✅ Account created! Please enter the verification code sent to ' + emailParam;
+      document.getElementById('infoMsg').classList.remove('hidden');
+    }
+
+    // Auto-focus OTP input and restrict to digits
+    const otpInput = document.getElementById('otpInput');
+    otpInput.focus();
+    otpInput.addEventListener('input', function() {
+      this.value = this.value.replace(/[^0-9]/g, '').slice(0, 6);
+      if (this.value.length === 6) doVerify();
+    });
+
+    async function doVerify() {
+      const code = otpInput.value.trim();
+      if (code.length !== 6) {
+        showErr('Please enter the complete 6-digit code.');
+        return;
+      }
+      const btn = document.getElementById('verifyBtn');
+      btn.disabled = true; btn.textContent = 'Verifying...';
+      hideMessages();
+      try {
+        const res = await fetch('/api/auth/verify-otp', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ email: emailParam, code })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showErr(data.error || 'Verification failed');
+          btn.disabled = false; btn.textContent = 'Verify Email & Continue';
+          return;
+        }
+        // Save session
+        localStorage.setItem('bazaarpk_token', data.token);
+        localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
+        document.getElementById('successMsg').textContent = '🎉 ' + (data.message || 'Email verified! Redirecting…');
+        document.getElementById('successMsg').classList.remove('hidden');
+        btn.textContent = '✓ Verified!';
+        setTimeout(() => { window.location.href = '/dashboard'; }, 1500);
+      } catch(e) {
+        showErr('Network error. Please try again.');
+        btn.disabled = false; btn.textContent = 'Verify Email & Continue';
+      }
+    }
+
+    let resendCooldown = 0;
+    async function doResend() {
+      if (resendCooldown > 0) return;
+      const btn = document.getElementById('resendBtn');
+      btn.disabled = true;
+      hideMessages();
+      try {
+        const res = await fetch('/api/auth/send-otp', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ email: emailParam })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showErr(data.error || 'Failed to resend code');
+        } else {
+          document.getElementById('infoMsg').textContent = '📬 ' + (data.message || 'New code sent!');
+          document.getElementById('infoMsg').classList.remove('hidden');
+          otpInput.value = '';
+          otpInput.focus();
+          startResendTimer(60);
+        }
+      } catch(e) {
+        showErr('Network error. Please try again.');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function startResendTimer(seconds) {
+      resendCooldown = seconds;
+      const btn = document.getElementById('resendBtn');
+      const timer = document.getElementById('resendTimer');
+      btn.classList.add('opacity-50');
+      timer.classList.remove('hidden');
+      const iv = setInterval(() => {
+        resendCooldown--;
+        timer.textContent = '(' + resendCooldown + 's)';
+        if (resendCooldown <= 0) {
+          clearInterval(iv);
+          btn.classList.remove('opacity-50');
+          timer.classList.add('hidden');
+        }
+      }, 1000);
+    }
+
+    function showErr(msg) { const d = document.getElementById('errorMsg'); d.textContent = msg; d.classList.remove('hidden'); }
+    function hideMessages() {
+      document.getElementById('errorMsg').classList.add('hidden');
+      document.getElementById('successMsg').classList.add('hidden');
+    }
+    </script>
+  `), {
+    headers: { 'Cache-Control': 'no-store, no-cache' }
+  })
 })
 
 // ─── POST AD PAGE ─────────────────────────────────────────────────────────────
