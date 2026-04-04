@@ -607,18 +607,7 @@ app.post('/api/auth/login', async (c) => {
     clearLoginAttempts(ip)
     const ua = (c.req.header('User-Agent') || '').substring(0, 200)
 
-    // If admin has 2FA enabled, issue a short-lived temp token and require OTP
-    if (user.is_admin) {
-      const adminUser = await DB.prepare(`SELECT totp_enabled FROM users WHERE id=?`).bind(user.id).first<any>()
-      if (adminUser?.totp_enabled) {
-        const tempToken = crypto.randomUUID()
-        const tempExpiry = new Date(Date.now() + 10 * 60 * 1000).toISOString()
-        await DB.prepare(`INSERT INTO sessions (user_id, token, expires_at, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)`)
-          .bind(user.id, tempToken, tempExpiry, ip, ua).run()
-        await auditLog(DB, c, 'login_2fa_pending', user.id, email, 'Admin 2FA required')
-        return c.json({ requires_2fa: true, temp_token: tempToken, user })
-      }
-    }
+    // NOTE: 2FA check removed from login flow — 2FA is managed via the admin Security tab only
 
     const token = crypto.randomUUID()
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
@@ -3516,7 +3505,7 @@ app.get('/api/admin/login-audit', async (c) => {
 })
 
 
-// ─── ADMIN LOGIN PAGE (clears all sessions, fresh login) ─────────────────────
+// ─── ADMIN LOGIN PAGE ─────────────────────────────────────────────────────────
 app.get('/admin/login', (c) => {
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate')
   c.header('Pragma', 'no-cache')
@@ -3533,8 +3522,7 @@ app.get('/admin/login', (c) => {
           <p class="text-gray-400 text-sm mt-1">Administrator access only</p>
         </div>
 
-        <!-- STEP 1: Email + Password -->
-        <div id="step1" class="bg-white rounded-2xl p-8 shadow-2xl">
+        <div class="bg-white rounded-2xl p-8 shadow-2xl">
           <div id="errorMsg" class="hidden bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm mb-4"></div>
           <div class="space-y-4">
             <div>
@@ -3550,7 +3538,7 @@ app.get('/admin/login', (c) => {
                   class="w-full border border-gray-200 rounded-xl px-4 py-3 pr-10 text-sm focus:ring-2 focus:ring-red-500 outline-none"
                   placeholder="Enter admin password" autocomplete="current-password">
                 <button type="button" onclick="togglePwd()" class="absolute right-3 top-3 text-gray-400 hover:text-gray-600">
-                  <svg id="eyeIcon" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
                   </svg>
@@ -3566,74 +3554,29 @@ app.get('/admin/login', (c) => {
             <a href="/" class="hover:text-gray-600">← Back to BazaarPK</a>
           </p>
         </div>
-
-        <!-- STEP 2: 2FA Code (hidden initially) -->
-        <div id="step2" class="hidden bg-white rounded-2xl p-8 shadow-2xl">
-          <div class="text-center mb-6">
-            <div class="inline-flex items-center justify-center w-12 h-12 bg-green-100 rounded-2xl mb-3">
-              <svg class="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/>
-              </svg>
-            </div>
-            <h2 class="font-bold text-gray-900 text-lg">Two-Factor Authentication</h2>
-            <p class="text-sm text-gray-500 mt-1">Open your Authenticator app and enter the 6-digit code</p>
-          </div>
-          <div id="otpError" class="hidden bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm mb-4"></div>
-          <div class="mb-4">
-            <label class="block text-xs font-semibold text-gray-600 mb-1.5 uppercase tracking-wide text-center">Authenticator Code</label>
-            <input id="otpCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
-              class="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-center text-2xl font-mono font-bold tracking-widest focus:ring-2 focus:ring-green-500 focus:border-green-500 outline-none"
-              placeholder="000000" autocomplete="one-time-code">
-          </div>
-          <button id="otpBtn" onclick="doVerify2FA()"
-            class="w-full bg-green-600 text-white font-semibold py-3 rounded-xl hover:bg-green-700 transition-colors text-sm">
-            Verify & Sign In
-          </button>
-          <div class="flex items-center justify-between mt-4">
-            <button onclick="backToStep1()" class="text-xs text-gray-400 hover:text-gray-600">← Back</button>
-            <span class="text-xs text-gray-400">Code changes every 30 seconds</span>
-          </div>
-        </div>
       </div>
     </div>
 
     <script>
-    // Always start fresh — clear everything
     localStorage.clear();
     sessionStorage.clear();
-    // Force step 1 visible, step 2 hidden on every load
-    document.getElementById('step1').classList.remove('hidden');
-    document.getElementById('step2').classList.add('hidden');
 
     var _failCount = 0;
     var _blockedUntil = 0;
-    var _tempToken = null;   // holds pre-2FA token
-    var _requires2fa = false;
 
     function showErr(msg) {
       var d = document.getElementById('errorMsg');
-      if (d) { d.textContent = msg; d.classList.remove('hidden'); }
-    }
-    function showOtpErr(msg) {
-      var d = document.getElementById('otpError');
-      if (d) { d.textContent = msg; d.classList.remove('hidden'); }
+      d.textContent = msg; d.classList.remove('hidden');
     }
     function togglePwd() {
       var inp = document.getElementById('password');
       inp.type = inp.type === 'password' ? 'text' : 'password';
     }
-    function backToStep1() {
-      _tempToken = null;
-      document.getElementById('step2').classList.add('hidden');
-      document.getElementById('step1').classList.remove('hidden');
-      document.getElementById('otpCode').value = '';
-    }
 
     async function doAdminLogin() {
       var now = Date.now();
       if (_blockedUntil > now) {
-        var secs = Math.ceil((_blockedUntil - now) / 1000);
-        showErr('Too many failed attempts. Please wait ' + secs + ' seconds.');
+        showErr('Too many failed attempts. Please wait ' + Math.ceil((_blockedUntil - now) / 1000) + ' seconds.');
         return;
       }
       const btn = document.getElementById('submitBtn');
@@ -3664,91 +3607,24 @@ app.get('/admin/login', (c) => {
           btn.disabled = false; btnText.textContent = 'Sign In'; return;
         }
         _failCount = 0;
-        // Check if 2FA is required
-        if (data.requires_2fa && data.temp_token) {
-          _tempToken = data.temp_token;
-          document.getElementById('step1').classList.add('hidden');
-          document.getElementById('step2').classList.remove('hidden');
-          setTimeout(function(){ document.getElementById('otpCode').focus(); }, 100);
-          btn.disabled = false; btnText.textContent = 'Sign In';
-          return;
-        }
-        // No 2FA — direct login
-        _finalizeLogin(data.token, data.user);
+        // Direct login — store token and redirect
+        localStorage.setItem('bazaarpk_token', data.token);
+        localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
+        document.cookie = 'admin_token=' + data.token + '; path=/; max-age=604800; SameSite=Strict; Secure';
+        window.location.href = '/admin';
       } catch(e) {
         showErr('Network error. Please try again.');
         btn.disabled = false; btnText.textContent = 'Sign In';
       }
     }
 
-    async function doVerify2FA() {
-      const otp = document.getElementById('otpCode').value.trim().replace(/\s/g,'');
-      const otpErr = document.getElementById('otpError');
-      const btn = document.getElementById('otpBtn');
-      if (!otp || otp.length !== 6 || !/^\d{6}$/.test(otp)) {
-        showOtpErr('Please enter the 6-digit code from your Authenticator app.'); return;
-      }
-      if (!_tempToken) {
-        // No temp token — session was lost, go back to step 1
-        backToStep1(); return;
-      }
-      otpErr.classList.add('hidden');
-      btn.disabled = true;
-      btn.textContent = 'Verifying...';
-      try {
-        const res = await fetch('/api/admin/2fa/check', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + _tempToken },
-          body: JSON.stringify({ otp_token: otp })
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          // If session expired, auto-redirect to step 1
-          if (res.status === 401 && (data.error || '').includes('expired')) {
-            showOtpErr('Session expired. Please sign in again.');
-            setTimeout(backToStep1, 2000);
-          } else {
-            showOtpErr(data.error || 'Invalid code. Please try again.');
-          }
-          btn.disabled = false; btn.textContent = 'Verify & Sign In';
-          document.getElementById('otpCode').value = '';
-          document.getElementById('otpCode').focus();
-          return;
-        }
-        _finalizeLogin(data.token, data.user);
-      } catch(e) {
-        showOtpErr('Network error. Please try again.');
-        btn.disabled = false; btn.textContent = 'Verify & Sign In';
-      }
-    }
-
-    function _finalizeLogin(token, user) {
-      localStorage.setItem('bazaarpk_token', token);
-      localStorage.setItem('bazaarpk_user', JSON.stringify(user));
-      document.cookie = 'admin_token=' + token + '; path=/; max-age=604800; SameSite=Strict; Secure';
-      window.location.href = '/admin';
-    }
-
-    // Auto-submit OTP when 6 digits entered
-    document.addEventListener('DOMContentLoaded', function() {
-      var otpInp = document.getElementById('otpCode');
-      if (otpInp) {
-        otpInp.addEventListener('input', function() {
-          this.value = this.value.replace(/\D/g,'').slice(0,6);
-          if (this.value.length === 6) setTimeout(doVerify2FA, 200);
-        });
-      }
-    });
-    // Allow Enter key
+    // Allow Enter key to submit
     document.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') {
-        var s2 = document.getElementById('step2');
-        if (s2 && !s2.classList.contains('hidden')) { doVerify2FA(); }
-        else { doAdminLogin(); }
-      }
+      if (e.key === 'Enter') doAdminLogin();
     });
     </script>
   `))
+})
 })
 
 app.get('/admin', async (c) => {
