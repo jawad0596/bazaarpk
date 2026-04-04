@@ -3625,7 +3625,6 @@ app.get('/admin/login', (c) => {
     </script>
   `))
 })
-})
 
 app.get('/admin', async (c) => {
   // Server-side auth check using cookie — no JS fetch needed
