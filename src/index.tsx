@@ -227,18 +227,61 @@ async function sendOtpEmail(email: string, code: string, purpose: 'email_verify'
   const resendKey = env?.RESEND_API_KEY
   if (resendKey) {
     try {
+      // Direct send to recipient (works once bazaarpk.com is verified in Resend dashboard)
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${resendKey}` },
-        body: JSON.stringify({ from: 'BazaarPK <noreply@bazaarpk.com>', to: [email], subject, html: htmlBody })
+        body: JSON.stringify({ from: 'BazaarPK <onboarding@resend.dev>', to: [email], subject, html: htmlBody })
       })
       const txt = await res.text()
-      console.log(`Resend to ${email}: status=${res.status}`)
+      console.log(`Resend direct to ${email}: status=${res.status}, body=${txt.substring(0,300)}`)
       if (res.ok) return { sent: true }
+
+      // If direct send failed (domain not verified), send admin notification instead
+      // so admin can relay OTP to user manually or via support chat
+      console.error(`Resend direct failed (${res.status}): ${txt}`)
+
+      const adminNotifyHtml = `
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
+          <div style="background:#dc2626;padding:16px 20px;border-radius:8px 8px 0 0;">
+            <h2 style="color:white;margin:0;font-size:18px;">📨 OTP Relay Required — BazaarPK</h2>
+          </div>
+          <div style="background:white;padding:20px;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 8px 8px;">
+            <p style="color:#374151;margin:0 0 12px;">A user needs their OTP code. Email domain is not yet verified in Resend, so please relay this code to the user.</p>
+            <table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
+              <tr><td style="padding:8px 0;color:#6b7280;font-size:13px;width:100px;"><strong>User Email:</strong></td><td style="padding:8px 0;font-size:13px;"><a href="mailto:${email}">${email}</a></td></tr>
+              <tr><td style="padding:8px 0;color:#6b7280;font-size:13px;"><strong>Purpose:</strong></td><td style="padding:8px 0;font-size:13px;">${purpose === 'email_verify' ? 'Email Verification' : 'Login OTP'}</td></tr>
+            </table>
+            <div style="background:#fef3c7;border:2px solid #f59e0b;border-radius:8px;padding:16px;text-align:center;">
+              <p style="margin:0 0 8px;color:#92400e;font-size:12px;text-transform:uppercase;letter-spacing:1px;">OTP Code (valid 10 min)</p>
+              <span style="font-size:36px;font-weight:900;letter-spacing:8px;color:#78350f;font-family:Courier,monospace;">${code}</span>
+            </div>
+            <p style="margin-top:16px;color:#ef4444;font-size:13px;"><strong>Action required:</strong> Contact the user at ${email} and share the code above, or go to <a href="https://bazaarpk.com/admin" style="color:#16a34a;">Admin Panel → Users</a> to assist them.</p>
+            <hr style="margin:16px 0;border:none;border-top:1px solid #e5e7eb;">
+            <p style="font-size:11px;color:#9ca3af;">To fix this permanently: Verify <strong>bazaarpk.com</strong> at <a href="https://resend.com/domains">resend.com/domains</a> (add DNS TXT/MX records). Then update the <code>from</code> address in the code to <code>noreply@bazaarpk.com</code>.</p>
+          </div>
+        </div>`
+
+      const adminRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${resendKey}` },
+        body: JSON.stringify({
+          from: 'BazaarPK System <onboarding@resend.dev>',
+          to: ['jawad0596@gmail.com'],
+          subject: `[RELAY NEEDED] OTP for ${email}`,
+          html: adminNotifyHtml
+        })
+      })
+      const adminTxt = await adminRes.text()
+      console.log(`Admin OTP relay to jawad0596@gmail.com: status=${adminRes.status}, body=${adminTxt.substring(0,200)}`)
+      if (adminRes.ok) {
+        // Admin notified — user will be contacted manually
+        return { sent: false, debugCode: code }
+      }
     } catch (e) { console.error('Resend error:', e) }
   }
 
-  // Try MailChannels (free until Aug 2024 — may work for some CF accounts)
+  // Try MailChannels (legacy fallback)
   try {
     const res = await fetch('https://api.mailchannels.net/tx/v1/send', {
       method: 'POST',
