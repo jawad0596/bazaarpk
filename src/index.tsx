@@ -796,115 +796,295 @@ app.get('/', async (c) => {
             </div>
           </div>
 
-          <!-- RIGHT: Product illustrations in SVG (car, house, phone, watch) -->
-          <div class="hidden md:flex items-end justify-end gap-2 flex-shrink-0 z-10" style="height:140px;min-width:340px;">
-            <!-- Red Car SVG -->
-            <div style="filter:drop-shadow(0 8px 16px rgba(0,0,0,0.3));transform:translateY(8px);">
-              <svg width="130" height="75" viewBox="0 0 200 115" fill="none">
-                <!-- Car body -->
-                <rect x="10" y="55" width="180" height="42" rx="8" fill="#dc2626"/>
-                <!-- Car roof/cabin -->
-                <path d="M45 55 Q55 20 80 18 L130 18 Q155 20 162 55Z" fill="#b91c1c"/>
-                <!-- Windows -->
-                <path d="M52 52 Q58 28 78 26 L105 26 Q108 28 108 52Z" fill="#bfdbfe" opacity="0.9"/>
-                <path d="M115 52 Q116 28 130 26 L148 26 Q155 30 156 52Z" fill="#bfdbfe" opacity="0.9"/>
-                <!-- Wheels -->
-                <circle cx="50" cy="97" r="18" fill="#1f2937"/>
-                <circle cx="50" cy="97" r="10" fill="#6b7280"/>
-                <circle cx="50" cy="97" r="4" fill="#d1d5db"/>
-                <circle cx="152" cy="97" r="18" fill="#1f2937"/>
-                <circle cx="152" cy="97" r="10" fill="#6b7280"/>
-                <circle cx="152" cy="97" r="4" fill="#d1d5db"/>
-                <!-- Headlight -->
-                <ellipse cx="185" cy="68" rx="8" ry="5" fill="#fef08a" opacity="0.9"/>
-                <!-- Grill -->
-                <rect x="178" y="72" width="14" height="3" rx="1" fill="#9ca3af"/>
-              </svg>
-            </div>
-            <!-- House SVG -->
-            <div style="filter:drop-shadow(0 8px 16px rgba(0,0,0,0.3));transform:translateY(0px);">
-              <svg width="90" height="105" viewBox="0 0 120 140" fill="none">
-                <!-- Roof -->
-                <polygon points="10,65 60,10 110,65" fill="#c2410c"/>
-                <polygon points="15,65 60,15 105,65" fill="#ea580c"/>
-                <!-- House body -->
-                <rect x="15" y="63" width="90" height="77" rx="2" fill="#fef3c7"/>
+          <!-- RIGHT: Overlapping product cluster – glossy 3D render style -->
+          <div class="hidden md:block flex-shrink-0 z-10" style="position:relative;width:390px;height:170px;">
+
+            <!-- ═══ HOUSE (back layer, center) ═══ -->
+            <div style="position:absolute;bottom:0;left:88px;z-index:1;filter:drop-shadow(0 12px 20px rgba(0,0,0,0.35));">
+              <svg width="110" height="138" viewBox="0 0 110 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="roofG" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f97316"/><stop offset="100%" stop-color="#c2410c"/></linearGradient>
+                  <linearGradient id="wallG" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fefce8"/><stop offset="100%" stop-color="#fef08a"/></linearGradient>
+                  <linearGradient id="doorG" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#b45309"/><stop offset="100%" stop-color="#78350f"/></linearGradient>
+                  <filter id="houseShadow"><feDropShadow dx="2" dy="4" stdDeviation="3" flood-color="rgba(0,0,0,0.2)"/></filter>
+                </defs>
+                <!-- Roof shadow -->
+                <ellipse cx="55" cy="72" rx="48" ry="6" fill="rgba(0,0,0,0.15)"/>
+                <!-- Roof back overhang -->
+                <polygon points="3,72 55,8 107,72" fill="#b45309"/>
+                <!-- Roof main -->
+                <polygon points="7,72 55,12 103,72" fill="url(#roofG)"/>
+                <!-- Roof ridge highlight -->
+                <line x1="55" y1="12" x2="55" y2="25" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>
+                <!-- Roof gloss streak -->
+                <polygon points="20,68 45,20 60,20 35,68" fill="rgba(255,255,255,0.08)"/>
+                <!-- Chimney -->
+                <rect x="72" y="28" width="10" height="22" rx="1" fill="#b45309"/>
+                <rect x="70" y="26" width="14" height="5" rx="1" fill="#92400e"/>
+                <!-- Wall -->
+                <rect x="8" y="70" width="94" height="68" rx="2" fill="url(#wallG)"/>
+                <!-- Wall right-side shading -->
+                <rect x="95" y="70" width="7" height="68" rx="2" fill="rgba(0,0,0,0.07)"/>
+                <!-- Left window -->
+                <rect x="14" y="80" width="28" height="24" rx="3" fill="#bae6fd"/>
+                <rect x="14" y="80" width="28" height="24" rx="3" fill="url(#wallG)" opacity="0.2"/>
+                <line x1="28" y1="80" x2="28" y2="104" stroke="white" stroke-width="1.5"/>
+                <line x1="14" y1="92" x2="42" y2="92" stroke="white" stroke-width="1.5"/>
+                <!-- Window gloss -->
+                <rect x="16" y="82" width="10" height="6" rx="1" fill="rgba(255,255,255,0.5)"/>
+                <!-- Right window -->
+                <rect x="68" y="80" width="28" height="24" rx="3" fill="#bae6fd"/>
+                <line x1="82" y1="80" x2="82" y2="104" stroke="white" stroke-width="1.5"/>
+                <line x1="68" y1="92" x2="96" y2="92" stroke="white" stroke-width="1.5"/>
+                <rect x="70" y="82" width="10" height="6" rx="1" fill="rgba(255,255,255,0.5)"/>
                 <!-- Door -->
-                <rect x="45" y="100" width="30" height="40" rx="3" fill="#92400e"/>
-                <circle cx="72" cy="122" r="2.5" fill="#fbbf24"/>
-                <!-- Windows -->
-                <rect x="20" y="75" width="25" height="22" rx="2" fill="#bfdbfe"/>
-                <line x1="32.5" y1="75" x2="32.5" y2="97" stroke="white" stroke-width="1.5"/>
-                <line x1="20" y1="86" x2="45" y2="86" stroke="white" stroke-width="1.5"/>
-                <rect x="75" y="75" width="25" height="22" rx="2" fill="#bfdbfe"/>
-                <line x1="87.5" y1="75" x2="87.5" y2="97" stroke="white" stroke-width="1.5"/>
-                <line x1="75" y1="86" x2="100" y2="86" stroke="white" stroke-width="1.5"/>
-                <!-- For Sale sign -->
-                <rect x="93" y="108" width="24" height="16" rx="2" fill="white" stroke="#16a34a" stroke-width="1.5"/>
-                <text x="105" y="118" text-anchor="middle" font-size="5.5" fill="#16a34a" font-weight="bold">FOR</text>
-                <text x="105" y="123" text-anchor="middle" font-size="5.5" fill="#16a34a" font-weight="bold">SALE</text>
-                <line x1="105" y1="124" x2="105" y2="135" stroke="#6b7280" stroke-width="1.5"/>
+                <rect x="38" y="100" width="28" height="38" rx="3" fill="url(#doorG)"/>
+                <!-- Door panel detail -->
+                <rect x="41" y="104" width="10" height="12" rx="1" fill="rgba(255,255,255,0.1)"/>
+                <rect x="55" y="104" width="10" height="12" rx="1" fill="rgba(255,255,255,0.1)"/>
+                <rect x="41" y="120" width="10" height="10" rx="1" fill="rgba(255,255,255,0.1)"/>
+                <rect x="55" y="120" width="10" height="10" rx="1" fill="rgba(255,255,255,0.1)"/>
+                <!-- Door knob -->
+                <circle cx="63" cy="122" r="2.5" fill="#fbbf24"/>
+                <circle cx="63" cy="122" r="1.2" fill="#f59e0b"/>
+                <!-- FOR SALE sign -->
+                <g transform="translate(76,106)">
+                  <rect width="30" height="20" rx="2" fill="white" stroke="#16a34a" stroke-width="1.5"/>
+                  <rect width="30" height="8" rx="2" fill="#16a34a"/>
+                  <text x="15" y="6.5" text-anchor="middle" font-size="5.5" fill="white" font-weight="bold" font-family="Arial,sans-serif">FOR SALE</text>
+                  <text x="15" y="16" text-anchor="middle" font-size="4.5" fill="#15803d" font-weight="bold" font-family="Arial,sans-serif">BAZAARPK</text>
+                  <!-- Sign post -->
+                  <line x1="15" y1="20" x2="15" y2="30" stroke="#6b7280" stroke-width="1.5"/>
+                </g>
+                <!-- Ground shadow -->
+                <ellipse cx="55" cy="138" rx="50" ry="4" fill="rgba(0,0,0,0.15)"/>
               </svg>
             </div>
-            <!-- Smartphone SVG -->
-            <div style="filter:drop-shadow(0 8px 20px rgba(0,0,0,0.35));transform:translateY(-5px);">
-              <svg width="55" height="110" viewBox="0 0 70 140" fill="none">
-                <!-- Phone body -->
-                <rect x="2" y="2" width="66" height="136" rx="10" fill="#1f2937"/>
-                <rect x="5" y="5" width="60" height="130" rx="8" fill="#111827"/>
+
+            <!-- ═══ CAR (front-left, angled 3/4 view) ═══ -->
+            <div style="position:absolute;bottom:0;left:0;z-index:3;filter:drop-shadow(0 14px 22px rgba(0,0,0,0.45));">
+              <svg width="195" height="108" viewBox="0 0 260 144" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="carBodyG" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ef4444"/><stop offset="60%" stop-color="#dc2626"/><stop offset="100%" stop-color="#991b1b"/></linearGradient>
+                  <linearGradient id="carRoofG" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#dc2626"/><stop offset="100%" stop-color="#7f1d1d"/></linearGradient>
+                  <linearGradient id="carHoodG" x1="0" y1="1" x2="0" y2="0"><stop offset="0%" stop-color="#dc2626"/><stop offset="100%" stop-color="#f87171"/></linearGradient>
+                  <linearGradient id="windscreenG" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0%" stop-color="#93c5fd" stop-opacity="0.95"/><stop offset="100%" stop-color="#1e40af" stop-opacity="0.7"/></linearGradient>
+                  <linearGradient id="wheelG" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#374151"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+                  <linearGradient id="rimG" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#9ca3af"/><stop offset="100%" stop-color="#6b7280"/></linearGradient>
+                </defs>
+                <!-- Ground shadow / reflection -->
+                <ellipse cx="130" cy="140" rx="115" ry="7" fill="rgba(0,0,0,0.3)"/>
+                <!-- Car body lower (side skirt + doors) -->
+                <path d="M18 88 Q14 90 12 98 L12 114 Q14 120 22 122 L238 122 Q248 120 250 112 L250 98 Q248 90 244 88 Z" fill="url(#carBodyG)"/>
+                <!-- Body highlight streak -->
+                <path d="M30 90 Q130 83 230 90" stroke="rgba(255,255,255,0.22)" stroke-width="3" fill="none"/>
+                <!-- 3/4 perspective front panel -->
+                <path d="M230 88 L250 78 L250 122 L230 122Z" fill="#b91c1c"/>
+                <!-- Car cabin / roof -->
+                <path d="M55 88 Q65 52 88 44 L185 44 Q210 48 218 88Z" fill="url(#carRoofG)"/>
+                <!-- Cabin side shading (3/4 right face) -->
+                <path d="M210 88 Q215 56 218 44 L225 50 Q222 70 220 88Z" fill="rgba(0,0,0,0.18)"/>
+                <!-- Hood (front, angled) -->
+                <path d="M218 88 L250 78 L252 70 Q235 58 218 55 L218 88Z" fill="url(#carHoodG)"/>
+                <!-- Hood gloss -->
+                <path d="M222 60 L248 72 L246 68 L222 56Z" fill="rgba(255,255,255,0.18)"/>
+                <!-- Windscreen -->
+                <path d="M72 86 Q78 56 94 48 L175 48 Q195 52 205 86Z" fill="url(#windscreenG)"/>
+                <!-- Windscreen gloss -->
+                <path d="M82 84 Q86 62 98 54 L115 54 Q102 68 95 84Z" fill="rgba(255,255,255,0.25)"/>
+                <!-- Rear window -->
+                <path d="M55 86 Q58 64 68 56 L85 56 Q75 68 72 86Z" fill="#3b82f6" opacity="0.6"/>
+                <!-- Door lines -->
+                <line x1="115" y1="88" x2="118" y2="122" stroke="rgba(0,0,0,0.2)" stroke-width="1.5"/>
+                <line x1="178" y1="88" x2="180" y2="122" stroke="rgba(0,0,0,0.2)" stroke-width="1.5"/>
+                <!-- Door handle front -->
+                <rect x="185" y="104" width="22" height="5" rx="2.5" fill="rgba(255,255,255,0.4)"/>
+                <!-- Door handle rear -->
+                <rect x="125" y="104" width="22" height="5" rx="2.5" fill="rgba(255,255,255,0.4)"/>
+                <!-- Front wheel arch -->
+                <path d="M192 122 Q192 98 210 96 Q228 98 230 122Z" fill="#7f1d1d"/>
+                <!-- Rear wheel arch -->
+                <path d="M42 122 Q40 98 60 96 Q80 98 80 122Z" fill="#7f1d1d"/>
+                <!-- REAR WHEEL -->
+                <circle cx="62" cy="124" r="20" fill="url(#wheelG)"/>
+                <circle cx="62" cy="124" r="14" fill="#1f2937"/>
+                <circle cx="62" cy="124" r="10" fill="url(#rimG)"/>
+                <circle cx="62" cy="124" r="4" fill="#e5e7eb"/>
+                <!-- Rim spokes rear -->
+                <line x1="62" y1="114" x2="62" y2="118" stroke="#374151" stroke-width="2"/>
+                <line x1="62" y1="130" x2="62" y2="134" stroke="#374151" stroke-width="2"/>
+                <line x1="52" y1="124" x2="56" y2="124" stroke="#374151" stroke-width="2"/>
+                <line x1="68" y1="124" x2="72" y2="124" stroke="#374151" stroke-width="2"/>
+                <line x1="55" y1="117" x2="58" y2="120" stroke="#374151" stroke-width="2"/>
+                <line x1="66" y1="128" x2="69" y2="131" stroke="#374151" stroke-width="2"/>
+                <!-- FRONT WHEEL -->
+                <circle cx="211" cy="124" r="20" fill="url(#wheelG)"/>
+                <circle cx="211" cy="124" r="14" fill="#1f2937"/>
+                <circle cx="211" cy="124" r="10" fill="url(#rimG)"/>
+                <circle cx="211" cy="124" r="4" fill="#e5e7eb"/>
+                <line x1="211" y1="114" x2="211" y2="118" stroke="#374151" stroke-width="2"/>
+                <line x1="211" y1="130" x2="211" y2="134" stroke="#374151" stroke-width="2"/>
+                <line x1="201" y1="124" x2="205" y2="124" stroke="#374151" stroke-width="2"/>
+                <line x1="217" y1="124" x2="221" y2="124" stroke="#374151" stroke-width="2"/>
+                <!-- Headlight (front right) -->
+                <path d="M236 80 Q248 76 252 80 L252 90 Q248 94 238 92 Z" fill="#fef9c3"/>
+                <path d="M238 82 Q247 78 251 82 L251 88 Q247 92 240 90 Z" fill="#fef08a"/>
+                <!-- Headlight DRL strip -->
+                <line x1="238" y1="79" x2="252" y2="75" stroke="#fde68a" stroke-width="2.5" stroke-linecap="round"/>
+                <!-- Grill -->
+                <path d="M232 92 Q248 90 252 94 L252 102 Q248 106 232 104 Z" fill="#374151"/>
+                <line x1="235" y1="95" x2="251" y2="93" stroke="#6b7280" stroke-width="1"/>
+                <line x1="234" y1="99" x2="251" y2="97" stroke="#6b7280" stroke-width="1"/>
+                <!-- Brand emblem on grill -->
+                <circle cx="243" cy="98" r="4" fill="#d1d5db"/>
+                <circle cx="243" cy="98" r="2.5" fill="#9ca3af"/>
+                <!-- Rear tail light -->
+                <rect x="13" y="90" width="12" height="16" rx="2" fill="#fca5a5" opacity="0.8"/>
+                <rect x="14" y="92" width="4" height="6" rx="1" fill="#ef4444"/>
+              </svg>
+            </div>
+
+            <!-- ═══ SMARTPHONE (tall, tilted slightly, behind shoe) ═══ -->
+            <div style="position:absolute;bottom:0;right:88px;z-index:2;filter:drop-shadow(0 16px 28px rgba(0,0,0,0.5));transform:rotate(-4deg) translateY(-6px);">
+              <svg width="72" height="148" viewBox="0 0 80 164" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="phoneBodyG" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#374151"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+                  <linearGradient id="screenG" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#1e3a8a"/><stop offset="50%" stop-color="#1e40af"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient>
+                  <linearGradient id="phoneGlossG" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="rgba(255,255,255,0.25)"/><stop offset="100%" stop-color="rgba(255,255,255,0)"/></linearGradient>
+                </defs>
+                <!-- Phone outer body -->
+                <rect x="1" y="1" width="78" height="162" rx="12" fill="url(#phoneBodyG)"/>
+                <!-- Phone metal edge highlight (left) -->
+                <rect x="1" y="1" width="4" height="162" rx="2" fill="rgba(255,255,255,0.08)"/>
+                <!-- Screen bezel -->
+                <rect x="5" y="5" width="70" height="154" rx="10" fill="#0f172a"/>
                 <!-- Screen -->
-                <rect x="8" y="18" width="54" height="95" rx="4" fill="#1e40af"/>
-                <!-- Screen content (app grid) -->
-                <rect x="13" y="25" width="12" height="12" rx="3" fill="#3b82f6" opacity="0.8"/>
-                <rect x="30" y="25" width="12" height="12" rx="3" fill="#10b981" opacity="0.8"/>
-                <rect x="47" y="25" width="12" height="12" rx="3" fill="#f59e0b" opacity="0.8"/>
-                <rect x="13" y="42" width="12" height="12" rx="3" fill="#ef4444" opacity="0.8"/>
-                <rect x="30" y="42" width="12" height="12" rx="3" fill="#8b5cf6" opacity="0.8"/>
-                <rect x="47" y="42" width="12" height="12" rx="3" fill="#06b6d4" opacity="0.8"/>
-                <!-- BazaarPK text on screen -->
-                <rect x="10" y="62" width="50" height="20" rx="3" fill="rgba(255,255,255,0.1)"/>
-                <text x="35" y="75" text-anchor="middle" font-size="7" fill="#4ade80" font-weight="bold">BazaarPK</text>
-                <!-- Camera -->
-                <circle cx="35" cy="11" r="3" fill="#374151"/>
-                <circle cx="35" cy="11" r="1.5" fill="#4b5563"/>
-                <!-- Home button bar -->
-                <rect x="25" y="122" width="20" height="3" rx="1.5" fill="#374151"/>
+                <rect x="8" y="20" width="64" height="118" rx="6" fill="url(#screenG)"/>
+                <!-- Screen glow at top -->
+                <rect x="8" y="20" width="64" height="30" rx="6" fill="rgba(96,165,250,0.15)"/>
+                <!-- Status bar -->
+                <rect x="8" y="20" width="64" height="10" rx="0" fill="rgba(0,0,0,0.3)"/>
+                <!-- Time on status bar -->
+                <text x="19" y="28" font-size="6" fill="white" font-family="Arial,sans-serif" font-weight="bold">10:30</text>
+                <!-- Signal/wifi dots -->
+                <circle cx="63" cy="25" r="1.5" fill="white"/>
+                <circle cx="67" cy="25" r="1.5" fill="white"/>
+                <circle cx="71" cy="25" r="1.5" fill="white"/>
+                <!-- App icons row 1 -->
+                <rect x="13" y="35" width="14" height="14" rx="4" fill="#3b82f6"/>
+                <text x="20" y="45" text-anchor="middle" font-size="8" fill="white">📷</text>
+                <rect x="33" y="35" width="14" height="14" rx="4" fill="#10b981"/>
+                <text x="40" y="45" text-anchor="middle" font-size="8" fill="white">🛍</text>
+                <rect x="53" y="35" width="14" height="14" rx="4" fill="#f59e0b"/>
+                <text x="60" y="45" text-anchor="middle" font-size="8" fill="white">⭐</text>
+                <!-- App icons row 2 -->
+                <rect x="13" y="55" width="14" height="14" rx="4" fill="#ef4444"/>
+                <text x="20" y="65" text-anchor="middle" font-size="8" fill="white">❤</text>
+                <rect x="33" y="55" width="14" height="14" rx="4" fill="#8b5cf6"/>
+                <text x="40" y="65" text-anchor="middle" font-size="8" fill="white">💬</text>
+                <rect x="53" y="55" width="14" height="14" rx="4" fill="#06b6d4"/>
+                <text x="60" y="65" text-anchor="middle" font-size="8" fill="white">🌐</text>
+                <!-- BazaarPK app banner -->
+                <rect x="10" y="76" width="60" height="34" rx="5" fill="#15803d"/>
+                <rect x="10" y="76" width="60" height="34" rx="5" fill="rgba(255,255,255,0.05)"/>
+                <text x="40" y="90" text-anchor="middle" font-size="8" fill="white" font-weight="bold" font-family="Arial,sans-serif">BazaarPK</text>
+                <text x="40" y="101" text-anchor="middle" font-size="5.5" fill="#86efac" font-family="Arial,sans-serif">Buy • Sell • Anything!</text>
+                <!-- Bottom app row -->
+                <rect x="10" y="116" width="60" height="16" rx="3" fill="rgba(255,255,255,0.06)"/>
+                <circle cx="23" cy="124" r="5" fill="#16a34a"/>
+                <circle cx="40" cy="124" r="5" fill="#f97316"/>
+                <circle cx="57" cy="124" r="5" fill="#3b82f6"/>
+                <!-- Home bar -->
+                <rect x="27" y="148" width="26" height="3" rx="1.5" fill="#374151"/>
+                <!-- Notch/camera area -->
+                <rect x="26" y="8" width="28" height="10" rx="5" fill="#0f172a"/>
+                <circle cx="40" cy="13" r="3" fill="#1f2937"/>
+                <circle cx="40" cy="13" r="1.5" fill="#374151"/>
+                <!-- Glass gloss overlay -->
+                <rect x="8" y="20" width="22" height="118" rx="6" fill="url(#phoneGlossG)"/>
+                <!-- Side button -->
+                <rect x="77" y="52" width="3" height="20" rx="1.5" fill="#4b5563"/>
+                <rect x="77" y="78" width="3" height="14" rx="1.5" fill="#4b5563"/>
               </svg>
             </div>
-            <!-- Wristwatch SVG -->
-            <div style="filter:drop-shadow(0 8px 16px rgba(0,0,0,0.3));transform:translateY(4px);">
-              <svg width="70" height="105" viewBox="0 0 90 130" fill="none">
-                <!-- Strap top -->
-                <rect x="30" y="2" width="30" height="28" rx="4" fill="#374151"/>
-                <rect x="33" y="5" width="24" height="3" rx="1" fill="#4b5563"/>
-                <rect x="33" y="11" width="24" height="3" rx="1" fill="#4b5563"/>
-                <rect x="33" y="17" width="24" height="3" rx="1" fill="#4b5563"/>
-                <!-- Watch case -->
-                <circle cx="45" cy="65" r="32" fill="#374151"/>
-                <circle cx="45" cy="65" r="29" fill="#111827"/>
-                <circle cx="45" cy="65" r="26" fill="#1f2937"/>
+
+            <!-- ═══ WATCH (upper right, tilted, partially behind shoe) ═══ -->
+            <div style="position:absolute;top:-8px;right:0;z-index:2;filter:drop-shadow(0 10px 20px rgba(0,0,0,0.45));transform:rotate(12deg);">
+              <svg width="90" height="138" viewBox="0 0 100 154" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="strapG" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#374151"/><stop offset="100%" stop-color="#1f2937"/></linearGradient>
+                  <linearGradient id="caseG" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0%" stop-color="#6b7280"/><stop offset="40%" stop-color="#374151"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+                  <linearGradient id="faceG" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#f1f5f9"/><stop offset="100%" stop-color="#e2e8f0"/></linearGradient>
+                  <linearGradient id="watchGlossG" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0%" stop-color="rgba(255,255,255,0.4)"/><stop offset="100%" stop-color="rgba(255,255,255,0)"/></linearGradient>
+                  <radialGradient id="watchShineG" cx="35%" cy="30%"><stop offset="0%" stop-color="rgba(255,255,255,0.5)"/><stop offset="100%" stop-color="rgba(255,255,255,0)"/></radialGradient>
+                </defs>
+                <!-- Top strap -->
+                <rect x="32" y="2" width="36" height="40" rx="5" fill="url(#strapG)"/>
+                <!-- Strap texture lines -->
+                <line x1="36" y1="9" x2="64" y2="9" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <line x1="36" y1="15" x2="64" y2="15" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <line x1="36" y1="21" x2="64" y2="21" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <line x1="36" y1="27" x2="64" y2="27" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <line x1="36" y1="33" x2="64" y2="33" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <!-- Strap hole dots -->
+                <circle cx="50" cy="12" r="2" fill="#111827"/>
+                <circle cx="50" cy="22" r="2" fill="#111827"/>
+                <circle cx="50" cy="32" r="2" fill="#111827"/>
+                <!-- Watch outer case (bezel) -->
+                <circle cx="50" cy="80" r="38" fill="url(#caseG)"/>
+                <!-- Bezel edge highlight -->
+                <circle cx="50" cy="80" r="38" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="2"/>
+                <!-- Bezel tick marks -->
+                <circle cx="50" cy="44" r="1.5" fill="#9ca3af"/>
+                <circle cx="50" cy="116" r="1.5" fill="#9ca3af"/>
+                <circle cx="14" cy="80" r="1.5" fill="#9ca3af"/>
+                <circle cx="86" cy="80" r="1.5" fill="#9ca3af"/>
+                <!-- Inner bezel ring -->
+                <circle cx="50" cy="80" r="33" fill="#1f2937"/>
                 <!-- Watch face -->
-                <circle cx="45" cy="65" r="22" fill="#f8fafc"/>
-                <!-- Hour markers -->
-                <rect x="44" y="45" width="2" height="5" rx="1" fill="#374151"/>
-                <rect x="44" y="82" width="2" height="5" rx="1" fill="#374151"/>
-                <rect x="27" y="64" width="5" height="2" rx="1" fill="#374151"/>
-                <rect x="63" y="64" width="5" height="2" rx="1" fill="#374151"/>
+                <circle cx="50" cy="80" r="28" fill="url(#faceG)"/>
+                <!-- Face glow/shine -->
+                <circle cx="50" cy="80" r="28" fill="url(#watchShineG)"/>
+                <!-- Hour markers (12 positions) -->
+                <rect x="48.5" y="54" width="3" height="7" rx="1.5" fill="#374151"/>
+                <rect x="48.5" y="99" width="3" height="7" rx="1.5" fill="#374151"/>
+                <rect x="24" y="78.5" width="7" height="3" rx="1.5" fill="#374151"/>
+                <rect x="69" y="78.5" width="7" height="3" rx="1.5" fill="#374151"/>
+                <!-- Minor markers -->
+                <rect x="61.5" y="57" width="2" height="5" rx="1" fill="#9ca3af" transform="rotate(30,62.5,59.5)"/>
+                <rect x="70" y="66" width="2" height="5" rx="1" fill="#9ca3af" transform="rotate(60,71,68.5)"/>
+                <rect x="39.5" y="57" width="2" height="5" rx="1" fill="#9ca3af" transform="rotate(-30,40.5,59.5)"/>
+                <rect x="28" y="66" width="2" height="5" rx="1" fill="#9ca3af" transform="rotate(-60,29,68.5)"/>
+                <!-- Subdial (small seconds) -->
+                <circle cx="50" cy="92" r="7" fill="rgba(0,0,0,0.08)"/>
+                <circle cx="50" cy="92" r="6" fill="none" stroke="#9ca3af" stroke-width="0.5"/>
                 <!-- Hour hand -->
-                <line x1="45" y1="65" x2="45" y2="52" stroke="#111827" stroke-width="2.5" stroke-linecap="round"/>
+                <line x1="50" y1="80" x2="44" y2="62" stroke="#1e293b" stroke-width="3.5" stroke-linecap="round"/>
                 <!-- Minute hand -->
-                <line x1="45" y1="65" x2="57" y2="62" stroke="#111827" stroke-width="2" stroke-linecap="round"/>
-                <!-- Center dot -->
-                <circle cx="45" cy="65" r="2.5" fill="#dc2626"/>
+                <line x1="50" y1="80" x2="64" y2="63" stroke="#1e293b" stroke-width="2.5" stroke-linecap="round"/>
+                <!-- Seconds hand -->
+                <line x1="50" y1="80" x2="38" y2="95" stroke="#dc2626" stroke-width="1.5" stroke-linecap="round"/>
+                <!-- Center jewel -->
+                <circle cx="50" cy="80" r="4" fill="#374151"/>
+                <circle cx="50" cy="80" r="2.5" fill="#dc2626"/>
+                <circle cx="50" cy="80" r="1" fill="#fca5a5"/>
+                <!-- Glass gloss arc -->
+                <path d="M30 62 Q50 55 70 62" stroke="rgba(255,255,255,0.5)" stroke-width="2" fill="none" stroke-linecap="round"/>
                 <!-- Crown -->
-                <rect x="75" y="62" width="8" height="6" rx="2" fill="#6b7280"/>
-                <!-- Strap bottom -->
-                <rect x="30" y="98" width="30" height="28" rx="4" fill="#374151"/>
-                <rect x="33" y="102" width="24" height="3" rx="1" fill="#4b5563"/>
-                <rect x="33" y="108" width="24" height="3" rx="1" fill="#4b5563"/>
-                <rect x="33" y="114" width="24" height="3" rx="1" fill="#4b5563"/>
+                <rect x="86" y="75" width="12" height="10" rx="3" fill="#6b7280"/>
+                <rect x="87" y="76" width="10" height="8" rx="2" fill="#9ca3af"/>
+                <!-- Bottom strap -->
+                <rect x="32" y="118" width="36" height="34" rx="5" fill="url(#strapG)"/>
+                <line x1="36" y1="125" x2="64" y2="125" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <line x1="36" y1="131" x2="64" y2="131" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <line x1="36" y1="137" x2="64" y2="137" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <line x1="36" y1="143" x2="64" y2="143" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+                <!-- Buckle -->
+                <rect x="38" y="150" width="24" height="3" rx="1.5" fill="#4b5563"/>
+                <circle cx="50" cy="151.5" r="2" fill="#6b7280"/>
               </svg>
             </div>
+
           </div>
 
         </div>
