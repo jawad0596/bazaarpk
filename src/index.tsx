@@ -1905,11 +1905,34 @@ app.get('/admin', async (c) => {
         FROM sessions s JOIN users u ON s.user_id = u.id
         WHERE s.token = ? AND s.expires_at > datetime('now')
       `).bind(cookieToken).first<any>()
-      if (!row || !row.is_admin) {
-        return c.redirect('/admin/login', 302)
+      if (!row || !row.is_admin) return c.redirect('/admin/login', 302)
+
+      // Pre-load stats server-side — no JS API call needed
+      const [usersR, listingsR, pendingR, activeR, rejectedR] = await Promise.all([
+        DB.prepare(`SELECT COUNT(*) as c FROM users`).first<any>(),
+        DB.prepare(`SELECT COUNT(*) as c FROM listings`).first<any>(),
+        DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE photo_status='pending_review'`).first<any>(),
+        DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE status='active' AND photo_status='approved'`).first<any>(),
+        DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE photo_status='rejected'`).first<any>(),
+      ])
+      const stats = {
+        users: usersR?.c || 0,
+        listings: listingsR?.c || 0,
+        pending: pendingR?.c || 0,
+        active: activeR?.c || 0,
+        rejected: rejectedR?.c || 0,
       }
-      // Valid admin — serve the dashboard directly with user data embedded
-      return c.html(adminDashboardHtml(row.name, cookieToken))
+
+      // Pre-load pending listings server-side
+      const pendingItems = await DB.prepare(`
+        SELECT l.id, l.title, l.price, l.category, l.photos,
+               (u.first_name || ' ' || u.last_name) as seller_name
+        FROM listings l JOIN users u ON l.user_id = u.id
+        WHERE l.photo_status='pending_review'
+        ORDER BY l.created_at DESC LIMIT 5
+      `).bind().all()
+
+      return c.html(adminDashboardHtml(row.name, cookieToken, stats, pendingItems.results || []))
     } catch(e) {
       return c.redirect('/admin/login', 302)
     }
@@ -1918,7 +1941,30 @@ app.get('/admin', async (c) => {
   return c.redirect('/admin/login', 302)
 })
 
-function adminDashboardHtml(adminName: string, adminToken: string) {
+function adminDashboardHtml(adminName: string, adminToken: string, stats: any, pendingItems: any[]) {
+  // Build pending list HTML server-side
+  const pendingHtml = pendingItems.length === 0
+    ? '<p class="text-sm text-gray-400 text-center py-4">🎉 No pending reviews — all caught up!</p>'
+    : pendingItems.map((l: any) => {
+        const photos = typeof l.photos === 'string' ? JSON.parse(l.photos || '[]') : (l.photos || [])
+        const priceFormatted = l.price >= 100000
+          ? 'Rs ' + (l.price/100000).toFixed(1) + ' Lac'
+          : 'Rs ' + Number(l.price).toLocaleString('en-PK')
+        return `<div class="flex items-center gap-3 py-2.5 border-b border-gray-50 last:border-0">
+          <div class="w-10 h-10 bg-orange-50 rounded-lg flex items-center justify-center text-lg flex-shrink-0">
+            ${photos[0] ? `<img src="${photos[0]}" class="w-full h-full object-cover rounded-lg">` : '📦'}
+          </div>
+          <div class="flex-1 min-w-0">
+            <p class="font-semibold text-sm text-gray-900 truncate">${l.title}</p>
+            <p class="text-xs text-gray-400">${l.seller_name} • ${l.category} • ${priceFormatted}</p>
+          </div>
+          <div class="flex gap-1.5">
+            <button onclick="approveListing(${l.id})" class="bg-green-600 text-white text-xs px-2.5 py-1.5 rounded-lg hover:bg-green-700 font-medium">✓ Approve</button>
+            <button onclick="openRejectModal(${l.id})" class="bg-red-500 text-white text-xs px-2.5 py-1.5 rounded-lg hover:bg-red-600 font-medium">✕ Reject</button>
+          </div>
+        </div>`
+      }).join('')
+
   return baseHtml('Admin Dashboard – BazaarPK', `
     ${navHtml()}
     <div class="min-h-screen bg-gray-50">
@@ -1982,23 +2028,23 @@ function adminDashboardHtml(adminName: string, adminToken: string) {
           <div id="tab-content-overview" class="tab-content">
             <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
               <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
-                <div id="stat-users" class="text-3xl font-extrabold text-blue-600">-</div>
+                <div id="stat-users" class="text-3xl font-extrabold text-blue-600">${stats.users}</div>
                 <div class="text-xs text-gray-500 mt-1">Total Users</div>
               </div>
               <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
-                <div id="stat-listings" class="text-3xl font-extrabold text-green-600">-</div>
+                <div id="stat-listings" class="text-3xl font-extrabold text-green-600">${stats.listings}</div>
                 <div class="text-xs text-gray-500 mt-1">Total Listings</div>
               </div>
               <div class="bg-white rounded-xl border border-orange-100 p-4 text-center shadow-sm border-2">
-                <div id="stat-pending" class="text-3xl font-extrabold text-orange-500">-</div>
+                <div id="stat-pending" class="text-3xl font-extrabold text-orange-500">${stats.pending}</div>
                 <div class="text-xs text-gray-500 mt-1">Pending Review</div>
               </div>
               <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
-                <div id="stat-active" class="text-3xl font-extrabold text-emerald-600">-</div>
+                <div id="stat-active" class="text-3xl font-extrabold text-emerald-600">${stats.active}</div>
                 <div class="text-xs text-gray-500 mt-1">Active Listings</div>
               </div>
               <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
-                <div id="stat-rejected" class="text-3xl font-extrabold text-red-500">-</div>
+                <div id="stat-rejected" class="text-3xl font-extrabold text-red-500">${stats.rejected}</div>
                 <div class="text-xs text-gray-500 mt-1">Rejected</div>
               </div>
             </div>
@@ -2006,7 +2052,7 @@ function adminDashboardHtml(adminName: string, adminToken: string) {
               <h3 class="font-bold text-gray-900 mb-1 flex items-center gap-2">⏳ Latest Pending Photo Reviews</h3>
               <p class="text-xs text-gray-500 mb-4">These listings are waiting for your photo approval before going live.</p>
               <div id="overview-pending-list">
-                <div class="flex items-center justify-center py-6"><div class="w-6 h-6 border-4 border-orange-400 border-t-transparent rounded-full animate-spin"></div></div>
+                ${pendingHtml}
               </div>
               <button onclick="switchTab('pending')" class="mt-3 text-sm text-orange-600 font-semibold hover:underline">View all pending →</button>
             </div>
@@ -2491,8 +2537,7 @@ function adminDashboardHtml(adminName: string, adminToken: string) {
     document.getElementById('rejectModal').addEventListener('click', e => { if(e.target===e.currentTarget) closeRejectModal(); });
     document.getElementById('editModal').addEventListener('click', e => { if(e.target===e.currentTarget) closeEditModal(); });
 
-    // Server already verified — load dashboard immediately, no auth check needed
-    loadOverview();
+    // Server already rendered stats and pending — just activate the overview tab
     switchTab('overview');
     </script>
   `)
