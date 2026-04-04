@@ -1559,6 +1559,29 @@ async function requireAdmin(c: any): Promise<{ userId: number } | null> {
 
 // ─── API: ADMIN ───────────────────────────────────────────────────────────────
 
+// GET /api/admin/verify — lightweight admin auth check for the dashboard
+app.get('/api/admin/verify', async (c) => {
+  try {
+    const { DB } = c.env
+    const auth = c.req.header('Authorization')
+    const token = auth?.replace('Bearer ', '').trim()
+    if (!token) return c.json({ ok: false, error: 'No token provided' }, 401)
+
+    const row = await DB.prepare(`
+      SELECT u.id, (u.first_name || ' ' || u.last_name) as name, u.email, u.is_admin
+      FROM sessions s JOIN users u ON s.user_id = u.id
+      WHERE s.token = ? AND s.expires_at > datetime('now')
+    `).bind(token).first<any>()
+
+    if (!row) return c.json({ ok: false, error: 'Session expired. Please sign in again.' }, 401)
+    if (!row.is_admin) return c.json({ ok: false, error: 'This account does not have admin access.' }, 403)
+
+    return c.json({ ok: true, user: { id: row.id, name: row.name, email: row.email, is_admin: 1 } })
+  } catch (e: any) {
+    return c.json({ ok: false, error: 'Server error: ' + (e?.message || 'unknown') }, 500)
+  }
+})
+
 // GET /api/admin/stats
 app.get('/api/admin/stats', async (c) => {
   const admin = await requireAdmin(c)
@@ -2000,7 +2023,6 @@ app.get('/admin', (c) => {
 
     <script>
     const token = localStorage.getItem('bazaarpk_token');
-    const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
     let rejectListingId = null;
 
     function showGate(msg) {
@@ -2008,7 +2030,7 @@ app.get('/admin', (c) => {
       document.getElementById('adminContent').style.display = 'none';
       const gate = document.getElementById('adminAuthGate');
       gate.style.display = 'flex';
-      if (msg) gate.querySelector('p').textContent = msg;
+      if (msg) gate.querySelector('p').textContent = msg || 'You must be signed in as an administrator.';
     }
     function showAdmin(name) {
       document.getElementById('adminLoading').style.display = 'none';
@@ -2017,52 +2039,36 @@ app.get('/admin', (c) => {
       document.getElementById('adminWelcome').textContent = 'Logged in as ' + (name || 'Admin');
     }
 
-    // Auth check — fast path: trust localStorage, then verify in background
+    // Always verify from server — never trust localStorage for admin check
     async function checkAdminAuth() {
-      // Step 1: Fast check from localStorage (instant — no network)
-      if (!token) { showGate('You must be signed in as an administrator.'); return; }
-      if (user && user.is_admin) {
-        // Show admin immediately from cached data
-        showAdmin(user.name);
-        loadOverview();
-        switchTab('overview');
-        // Then silently re-verify in background (refresh user data)
-        try {
-          const controller = new AbortController();
-          const tid = setTimeout(() => controller.abort(), 8000);
-          const res = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + token }, signal: controller.signal });
-          clearTimeout(tid);
-          if (res.ok) {
-            const data = await res.json();
-            if (!data.is_admin) {
-              // Token valid but admin revoked — sign out
-              localStorage.removeItem('bazaarpk_token');
-              localStorage.removeItem('bazaarpk_user');
-              window.location.href = '/login?redirect=/admin';
-            } else {
-              localStorage.setItem('bazaarpk_user', JSON.stringify(data));
-            }
-          }
-        } catch(e) { /* silent — already showing admin from cache */ }
+      if (!token) {
+        showGate('You must be signed in as an administrator.');
         return;
       }
-      // Step 2: No cached admin — do full network check with timeout
       try {
+        // 8 second timeout
         const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), 10000);
-        const res = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + token }, signal: controller.signal });
-        clearTimeout(tid);
-        if (!res.ok) throw new Error('Session expired. Please sign in again.');
+        setTimeout(() => controller.abort(), 8000);
+        const res = await fetch('/api/admin/verify', {
+          headers: { 'Authorization': 'Bearer ' + token },
+          signal: controller.signal
+        });
         const data = await res.json();
-        if (!data.id) throw new Error('Not logged in.');
-        if (!data.is_admin) { showGate('Your account does not have admin access.'); return; }
-        localStorage.setItem('bazaarpk_user', JSON.stringify(data));
-        showAdmin(data.name);
+        if (!res.ok || !data.ok) {
+          showGate(data.error || 'Access denied. Admin account required.');
+          return;
+        }
+        // Update localStorage with fresh data
+        localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
+        showAdmin(data.user.name);
         loadOverview();
         switchTab('overview');
       } catch(e) {
-        if (e.name === 'AbortError') showGate('Connection timed out. Please refresh the page.');
-        else showGate(e.message || 'Authentication failed. Please sign in again.');
+        if (e.name === 'AbortError') {
+          showGate('Server not responding. Please refresh the page.');
+        } else {
+          showGate('Error: ' + (e.message || 'Please sign in again.'));
+        }
       }
     }
 
