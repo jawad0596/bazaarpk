@@ -477,7 +477,7 @@ const navHtml = (activePage = '') => `
           </div>
         </div>
         <div class="leading-tight">
-          <div class="text-lg font-extrabold tracking-tight"><span class="text-[#1a237e]">Bazaar</span><span class="text-orange-500">PK</span><span class="text-[#1a237e] font-medium text-base">Mart</span></div>
+          <div class="text-lg font-extrabold tracking-tight"><span class="text-[#1a237e]">Bazaar</span><span class="text-orange-500">PK</span><span class="text-[#1a237e] font-medium text-base">Mart</span><span class="text-gray-400 font-normal text-sm">.com</span></div>
           <div class="text-[10px] text-gray-400 font-medium tracking-wide -mt-0.5">Buy • Sell • Trade</div>
         </div>
       </a>
@@ -554,7 +554,7 @@ const footerHtml = `
             <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6" stroke="white" stroke-width="2"/><path d="M16 10a4 4 0 01-8 0" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
           </div>
           <div class="leading-tight">
-            <div class="text-lg font-extrabold tracking-tight text-white">Bazaar<span class="text-orange-400">PK</span><span class="font-medium text-base">Mart</span></div>
+            <div class="text-lg font-extrabold tracking-tight text-white">Bazaar<span class="text-orange-400">PK</span><span class="font-medium text-base">Mart</span><span class="text-gray-500 font-normal text-sm">.com</span></div>
             <div class="text-[10px] text-gray-400 font-medium tracking-wide">Buy • Sell • Trade</div>
           </div>
         </div>
@@ -587,11 +587,11 @@ const footerHtml = `
       </div>
     </div>
     <div class="border-t border-gray-800 pt-6 flex flex-col sm:flex-row justify-between items-center gap-2">
-      <p class="text-xs">© 2025 BazaarPK.com. All rights reserved. Made with ❤️ in Pakistan</p>
+      <p class="text-xs">© 2025 BazaarPKMart.com. All rights reserved. Made with ❤️ in Pakistan</p>
       <div class="flex gap-4 text-xs">
-        <a href="#" class="hover:text-green-400">Privacy Policy</a>
-        <a href="#" class="hover:text-green-400">Terms of Service</a>
-        <a href="#" class="hover:text-green-400">Safety Tips</a>
+        <a href="/privacy" class="hover:text-green-400">Privacy Policy</a>
+        <a href="/terms" class="hover:text-green-400">Terms of Service</a>
+        <a href="/safety" class="hover:text-green-400">Safety Tips</a>
       </div>
     </div>
   </div>
@@ -2883,6 +2883,209 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
     </script>
   `)
 }
+
+// ─── PRIVACY POLICY ──────────────────────────────────────────────────────────
+app.get('/privacy', (c) => {
+  return c.html(baseHtml('Privacy Policy', `
+    ${navHtml()}
+    <div class="max-w-3xl mx-auto px-4 py-12">
+      <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-8">
+        <h1 class="text-3xl font-extrabold text-gray-900 mb-2">Privacy Policy</h1>
+        <p class="text-sm text-gray-400 mb-8">Last updated: April 2026</p>
+
+        <div class="space-y-7 text-gray-700 text-sm leading-relaxed">
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">1. Information We Collect</h2>
+            <p>When you register or use BazaarPKMart.com, we collect the following information:</p>
+            <ul class="list-disc list-inside mt-2 space-y-1 text-gray-600">
+              <li>Full name, email address, phone number, and city</li>
+              <li>Listings you post including photos, descriptions, and pricing</li>
+              <li>Device information and IP address for security purposes</li>
+              <li>Communications via our platform's messaging features</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">2. How We Use Your Information</h2>
+            <ul class="list-disc list-inside space-y-1 text-gray-600">
+              <li>To create and manage your account</li>
+              <li>To display your listings to potential buyers</li>
+              <li>To verify your identity (CNIC verification)</li>
+              <li>To detect and prevent fraud and spam</li>
+              <li>To send important service notifications</li>
+              <li>To improve the platform based on usage patterns</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">3. Data Sharing</h2>
+            <p>We do <strong>not</strong> sell your personal data to third parties. We may share limited information with:</p>
+            <ul class="list-disc list-inside mt-2 space-y-1 text-gray-600">
+              <li>Cloudflare (our hosting provider) for infrastructure and security</li>
+              <li>Law enforcement agencies when legally required</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">4. Data Security</h2>
+            <p>Your data is protected using 256-bit SSL encryption. Passwords are stored as salted hashes — never in plain text. Access to user data is restricted to authorised administrators only.</p>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">5. Cookies</h2>
+            <p>We use essential session cookies to keep you logged in. We do not use advertising or tracking cookies. You can clear cookies at any time via your browser settings.</p>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">6. Your Rights</h2>
+            <ul class="list-disc list-inside space-y-1 text-gray-600">
+              <li>Request a copy of the data we hold about you</li>
+              <li>Request deletion of your account and data</li>
+              <li>Correct inaccurate personal information</li>
+            </ul>
+            <p class="mt-2">Contact us at <a href="mailto:hello@bazaarpk.com" class="text-green-600 hover:underline">hello@bazaarpk.com</a> for any data requests.</p>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">7. Changes to This Policy</h2>
+            <p>We may update this policy from time to time. Continued use of the platform after changes constitutes acceptance of the updated policy.</p>
+          </section>
+        </div>
+      </div>
+    </div>
+    ${footerHtml}
+  `))
+})
+
+// ─── TERMS OF SERVICE ────────────────────────────────────────────────────────
+app.get('/terms', (c) => {
+  return c.html(baseHtml('Terms of Service', `
+    ${navHtml()}
+    <div class="max-w-3xl mx-auto px-4 py-12">
+      <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-8">
+        <h1 class="text-3xl font-extrabold text-gray-900 mb-2">Terms of Service</h1>
+        <p class="text-sm text-gray-400 mb-8">Last updated: April 2026</p>
+
+        <div class="space-y-7 text-gray-700 text-sm leading-relaxed">
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">1. Acceptance of Terms</h2>
+            <p>By accessing or using BazaarPKMart.com, you agree to be bound by these Terms of Service. If you do not agree, please do not use the platform.</p>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">2. Eligibility</h2>
+            <ul class="list-disc list-inside space-y-1 text-gray-600">
+              <li>You must be at least 18 years old to use this platform</li>
+              <li>You must provide accurate and truthful registration information</li>
+              <li>One account per person — multiple accounts are not permitted</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">3. Listing Rules</h2>
+            <ul class="list-disc list-inside space-y-1 text-gray-600">
+              <li>All listings must include at least one real photo of the actual item</li>
+              <li>Listings must be accurate — misleading descriptions are prohibited</li>
+              <li>Prohibited items: weapons, drugs, counterfeit goods, stolen property, adult content</li>
+              <li>Each user may post up to 4 free ads per category per month</li>
+              <li>Listings expire after 30 days and must be renewed</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">4. User Conduct</h2>
+            <ul class="list-disc list-inside space-y-1 text-gray-600">
+              <li>Do not harass, threaten, or abuse other users</li>
+              <li>Do not post spam or duplicate listings</li>
+              <li>Do not attempt to hack, scrape, or disrupt the platform</li>
+              <li>Report suspicious activity to our support team</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">5. Transactions</h2>
+            <p>BazaarPKMart.com is a listing platform only. We are not party to any transaction between buyers and sellers. We strongly recommend using our escrow service for added protection. We are not liable for losses arising from private transactions.</p>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">6. Account Termination</h2>
+            <p>We reserve the right to suspend or permanently ban accounts that violate these terms, post fraudulent listings, or engage in harmful behaviour — without prior notice.</p>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">7. Limitation of Liability</h2>
+            <p>BazaarPKMart.com provides the platform "as is". We are not responsible for the accuracy of listings, conduct of users, or outcomes of transactions. Use at your own risk.</p>
+          </section>
+
+          <section>
+            <h2 class="text-lg font-bold text-gray-900 mb-2">8. Contact</h2>
+            <p>Questions about these terms? Email us at <a href="mailto:hello@bazaarpk.com" class="text-green-600 hover:underline">hello@bazaarpk.com</a></p>
+          </section>
+        </div>
+      </div>
+    </div>
+    ${footerHtml}
+  `))
+})
+
+// ─── SAFETY TIPS ─────────────────────────────────────────────────────────────
+app.get('/safety', (c) => {
+  return c.html(baseHtml('Safety Tips', `
+    ${navHtml()}
+    <div class="max-w-3xl mx-auto px-4 py-12">
+      <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-8">
+        <h1 class="text-3xl font-extrabold text-gray-900 mb-2">🛡️ Safety Tips</h1>
+        <p class="text-gray-500 mb-8">Stay safe when buying and selling on BazaarPKMart.com</p>
+
+        <div class="space-y-6">
+
+          <div class="bg-blue-50 border border-blue-100 rounded-xl p-5">
+            <h2 class="text-base font-bold text-blue-800 mb-3">🛒 For Buyers</h2>
+            <ul class="space-y-2 text-sm text-blue-700">
+              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Always view the item in person before paying</li>
+              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Meet in a public, well-lit location (e.g. a busy café or shopping mall)</li>
+              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Use our escrow service for high-value items</li>
+              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Verify the seller's CNIC badge before sending any payment</li>
+              <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Never pay in advance for something you haven't seen</li>
+              <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Never send money via Western Union, Easypaisa to strangers without verification</li>
+              <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Ignore deals that seem too good to be true — they usually are</li>
+            </ul>
+          </div>
+
+          <div class="bg-green-50 border border-green-100 rounded-xl p-5">
+            <h2 class="text-base font-bold text-green-800 mb-3">📦 For Sellers</h2>
+            <ul class="space-y-2 text-sm text-green-700">
+              <li class="flex items-start gap-2"><span class="text-green-600 font-bold mt-0.5">✓</span> Upload real, clear photos of your actual item</li>
+              <li class="flex items-start gap-2"><span class="text-green-600 font-bold mt-0.5">✓</span> Write an honest, detailed description</li>
+              <li class="flex items-start gap-2"><span class="text-green-600 font-bold mt-0.5">✓</span> Meet buyers in public places — never invite strangers to your home</li>
+              <li class="flex items-start gap-2"><span class="text-green-600 font-bold mt-0.5">✓</span> Verify payment has cleared before handing over the item</li>
+              <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Do not share your bank PIN, OTP, or password with anyone</li>
+              <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Do not accept overpayment cheques — this is a common scam</li>
+            </ul>
+          </div>
+
+          <div class="bg-orange-50 border border-orange-100 rounded-xl p-5">
+            <h2 class="text-base font-bold text-orange-800 mb-3">🚨 Common Scams to Watch Out For</h2>
+            <ul class="space-y-2 text-sm text-orange-700">
+              <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Advance payment scam:</strong> Buyer/seller asks for money before the deal is complete</li>
+              <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Overpayment scam:</strong> Sends more than agreed and asks for a refund</li>
+              <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Fake escrow:</strong> Someone claiming to be BazaarPK asking for fees — we never do this</li>
+              <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Counterfeit goods:</strong> Items claimed to be brand-name but are fake</li>
+              <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Phishing:</strong> Fake emails or SMS claiming to be BazaarPK — always check the URL</li>
+            </ul>
+          </div>
+
+          <div class="bg-gray-50 border border-gray-200 rounded-xl p-5 text-center">
+            <p class="text-gray-600 text-sm mb-3">Encountered something suspicious? Report it to us immediately.</p>
+            <a href="mailto:support@bazaarpk.com" class="inline-block bg-green-600 text-white font-semibold px-6 py-2.5 rounded-xl hover:bg-green-700 transition-colors text-sm">📧 Report to Support</a>
+          </div>
+
+        </div>
+      </div>
+    </div>
+    ${footerHtml}
+  `))
+})
 
 // ─── 404 HANDLER ─────────────────────────────────────────────────────────────
 app.notFound((c) => {
