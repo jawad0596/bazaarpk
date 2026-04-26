@@ -5624,6 +5624,21 @@ app.get('/sitemap.xml', async (c) => {
     'Animals', 'Books', 'Sports', 'Other'
   ]
 
+  // Helper: extract YYYY-MM-DD safely from any date string
+  const toYMD = (val: any): string => {
+    if (!val) return today
+    const s = String(val).trim()
+    // Match YYYY-MM-DD at the start (handles both "2026-04-26" and "2026-04-26 14:32:00" and ISO)
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})/)
+    if (m) return m[1]
+    // Fallback: try parsing as Date
+    try {
+      const d = new Date(s)
+      if (!isNaN(d.getTime())) return d.toISOString().split('T')[0]
+    } catch (_) {}
+    return today
+  }
+
   // Fetch active listings from DB
   let listingUrls: string[] = []
   try {
@@ -5636,7 +5651,7 @@ app.get('/sitemap.xml', async (c) => {
       LIMIT 1000
     `).all()
     listingUrls = (rows.results || []).map((r: any) => {
-      const lastmod = r.updated_at ? String(r.updated_at).split('T')[0] : today
+      const lastmod = toYMD(r.updated_at)
       return `  <url>\n    <loc>${baseUrl}/listings/${r.id}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.6</priority>\n  </url>`
     })
   } catch (_) {}
