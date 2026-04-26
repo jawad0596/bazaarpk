@@ -5599,6 +5599,101 @@ app.get('/safety', (c) => {
   `))
 })
 
+// ─── SITEMAP.XML ─────────────────────────────────────────────────────────────
+app.get('/sitemap.xml', async (c) => {
+  const baseUrl = 'https://bazaarpk.com'
+  const today = new Date().toISOString().split('T')[0]
+
+  // Static pages
+  const staticPages = [
+    { url: '/', priority: '1.0', changefreq: 'daily' },
+    { url: '/listings', priority: '0.9', changefreq: 'hourly' },
+    { url: '/post-ad', priority: '0.8', changefreq: 'monthly' },
+    { url: '/about', priority: '0.5', changefreq: 'monthly' },
+    { url: '/safety', priority: '0.5', changefreq: 'monthly' },
+    { url: '/privacy', priority: '0.4', changefreq: 'yearly' },
+    { url: '/terms', priority: '0.4', changefreq: 'yearly' },
+    { url: '/login', priority: '0.3', changefreq: 'monthly' },
+    { url: '/register', priority: '0.3', changefreq: 'monthly' },
+  ]
+
+  // Category pages
+  const categories = [
+    'Mobile & Computers', 'Cars', 'Bikes', 'Property',
+    'Furniture', 'Fashion', 'Kids', 'Services', 'Jobs',
+    'Animals', 'Books', 'Sports', 'Other'
+  ]
+
+  // Fetch active listings from DB
+  let listingUrls: string[] = []
+  try {
+    const { env } = c
+    const DB = (env as any).DB as D1Database
+    const rows = await DB.prepare(`
+      SELECT id, updated_at FROM listings
+      WHERE status='active'
+      ORDER BY updated_at DESC
+      LIMIT 1000
+    `).all()
+    listingUrls = (rows.results || []).map((r: any) => {
+      const lastmod = r.updated_at ? String(r.updated_at).split('T')[0] : today
+      return `  <url>\n    <loc>${baseUrl}/listings/${r.id}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.6</priority>\n  </url>`
+    })
+  } catch (_) {}
+
+  const staticEntries = staticPages.map(p =>
+    `  <url>\n    <loc>${baseUrl}${p.url}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${p.changefreq}</changefreq>\n    <priority>${p.priority}</priority>\n  </url>`
+  ).join('\n')
+
+  const categoryEntries = categories.map(cat =>
+    `  <url>\n    <loc>${baseUrl}/listings?category=${encodeURIComponent(cat)}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>hourly</changefreq>\n    <priority>0.8</priority>\n  </url>`
+  ).join('\n')
+
+  const listingEntries = listingUrls.join('\n')
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${staticEntries}
+${categoryEntries}
+${listingEntries}
+</urlset>`
+
+  return new Response(xml, {
+    headers: {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600'
+    }
+  })
+})
+
+// ─── ROBOTS.TXT ──────────────────────────────────────────────────────────────
+app.get('/robots.txt', (c) => {
+  const txt = `User-agent: *
+Allow: /
+Allow: /listings
+Allow: /listings/
+Allow: /about
+Allow: /safety
+Allow: /privacy
+Allow: /terms
+Allow: /sitemap.xml
+
+Disallow: /admin
+Disallow: /dashboard
+Disallow: /api/
+Disallow: /verify-email
+Disallow: /post-ad
+
+Sitemap: https://bazaarpk.com/sitemap.xml
+`
+  return new Response(txt, {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'public, max-age=86400'
+    }
+  })
+})
+
 // ─── 404 HANDLER ─────────────────────────────────────────────────────────────
 app.notFound((c) => {
   return c.html(baseHtml('Page Not Found', `
