@@ -181,6 +181,335 @@ function parsePhotos(raw: string | null): string[] {
   try { return JSON.parse(raw || '[]') } catch { return [] }
 }
 
+// Escapes user-generated content before injecting into server-rendered HTML
+function escHtml(s: any): string {
+  if (s === null || s === undefined) return ''
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function formatPriceServer(p: number): string {
+  if (p >= 10000000) return 'Rs ' + (p / 10000000).toFixed(1) + ' Cr'
+  if (p >= 100000) return 'Rs ' + (p / 100000).toFixed(1) + ' Lac'
+  return 'Rs ' + Math.round(p).toLocaleString('en-PK')
+}
+
+const CAT_ICONS: Record<string, string> = {
+  'Mobile & Computers': '\u{1F4F1}', 'Cars': '\u{1F697}', 'Property': '\u{1F3E0}',
+  'Furniture': '\u{1F6CB}\uFE0F', 'Fashion': '\u{1F457}', 'Bikes': '\u{1F3CD}\uFE0F', 'Jobs': '\u{1F4BC}',
+  'Kids': '\u{1F9F8}', 'Services': '\u{1F527}', 'Animals': '\u{1F43E}', 'Sports': '\u26BD', 'Books': '\u{1F4DA}', 'Other': '\u{1F4E6}'
+}
+
+// ─── SHARED LISTING QUERIES (used by both /api routes and SSR pages) ─────────
+async function queryListings(DB: any, opts: {
+  page?: number, limit?: number, sort?: string, category?: string, city?: string,
+  condition?: string, minPrice?: string, maxPrice?: string, search?: string
+}) {
+  const page = Math.max(1, opts.page || 1)
+  const limit = Math.min(50, Math.max(1, opts.limit || 20))
+  const offset = (page - 1) * limit
+  const sort = opts.sort || 'newest'
+
+  let where = "WHERE l.status = 'active' AND l.photo_status = 'approved'"
+  const params: any[] = []
+
+  if (opts.category && opts.category !== 'all' && opts.category !== '') { where += ' AND l.category = ?'; params.push(opts.category) }
+  if (opts.city && opts.city !== 'all' && opts.city !== '') { where += ' AND l.city = ?'; params.push(opts.city) }
+  if (opts.condition && opts.condition !== 'all' && opts.condition !== '') { where += ' AND l.condition = ?'; params.push(opts.condition) }
+  if (opts.minPrice && opts.minPrice !== '') { where += ' AND l.price >= ?'; params.push(parseInt(opts.minPrice)) }
+  if (opts.maxPrice && opts.maxPrice !== '') { where += ' AND l.price <= ?'; params.push(parseInt(opts.maxPrice)) }
+  if (opts.search && opts.search !== '') { where += ' AND (l.title LIKE ? OR l.description LIKE ?)'; params.push('%' + opts.search + '%', '%' + opts.search + '%') }
+
+  const orderMap: Record<string, string> = {
+    'newest': 'l.created_at DESC', 'oldest': 'l.created_at ASC',
+    'price_low': 'l.price ASC', 'price_high': 'l.price DESC', 'popular': 'l.views DESC',
+  }
+  const orderBy = orderMap[sort] || 'l.created_at DESC'
+
+  const countResult = await DB.prepare(`SELECT COUNT(*) as total FROM listings l ${where}`).bind(...params).first<{ total: number }>()
+  const total = countResult?.total || 0
+
+  const rows = await DB.prepare(`
+    SELECT l.id, l.title, l.price, l.price_negotiable, l.category, l.city, l.area,
+           l.condition, l.photos, l.views, l.saves, l.featured, l.created_at,
+           (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
+    FROM listings l
+    JOIN users u ON l.user_id = u.id
+    ${where}
+    ORDER BY l.featured DESC, ${orderBy}
+    LIMIT ? OFFSET ?
+  `).bind(...params, limit, offset).all()
+
+  const items = (rows.results || []).map((r: any) => ({
+    ...r,
+    photos: parsePhotos(r.photos),
+    price_negotiable: r.price_negotiable === 1,
+    featured: r.featured === 1,
+    seller_verified: r.seller_verified === 1,
+  }))
+
+  return { items, total, page, pages: Math.ceil(total / limit) }
+}
+
+async function queryListingById(DB: any, id: number, requestingUserId: number | null, incrementView = true) {
+  const row = await DB.prepare(`
+    SELECT l.*, (u.first_name || ' ' || u.last_name) as seller_name, u.phone as seller_phone, u.city as seller_city,
+           u.cnic_verified as seller_verified, u.id as seller_id, u.member_since,
+           u.avatar_url as seller_avatar, 0 as seller_total_ads,
+           NULL as seller_rating, 0 as seller_reviews
+    FROM listings l
+    JOIN users u ON l.user_id = u.id
+    WHERE l.id = ?
+  `).bind(id).first<any>()
+
+  if (!row) return null
+
+  const isOwner = requestingUserId !== null && row.user_id === requestingUserId
+  if (!isOwner && (row.status !== 'active' || row.photo_status !== 'approved')) return null
+
+  if (incrementView && row.status === 'active' && row.photo_status === 'approved') {
+    await DB.prepare(`UPDATE listings SET views = views + 1 WHERE id = ?`).bind(id).run()
+    row.views = (row.views || 0) + 1
+  }
+
+  return {
+    ...row,
+    photos: parsePhotos(row.photos),
+    price_negotiable: row.price_negotiable === 1,
+    featured: row.featured === 1,
+    seller_verified: row.seller_verified === 1,
+    member_since: row.member_since?.split('T')[0] || row.member_since?.split(' ')[0],
+    isOwner,
+  }
+}
+
+// Resolves the signed-in user from an Authorization header, or null.
+async function getSessionUser(DB: any, authHeader: string | undefined) {
+  const token = authHeader?.replace('Bearer ', '').trim()
+  if (!token) return null
+  return await DB.prepare(
+    `SELECT u.id, u.email_verified FROM sessions s JOIN users u ON s.user_id = u.id
+     WHERE s.token = ? AND s.expires_at > datetime('now')`
+  ).bind(token).first<any>()
+}
+
+// ─── SSR RENDER HELPERS ──────────────────────────────────────────────────────
+function renderListingCardHtml(l: any): string {
+  const photo = (l.photos && l.photos[0])
+    ? `<img src="${escHtml(l.photos[0])}" class="w-full h-full object-cover" alt="${escHtml(l.title)}" loading="lazy">`
+    : `<span class="text-4xl">${CAT_ICONS[l.category] || '\u{1F4E6}'}</span>`
+  return `
+    <a href="/listings/${l.id}" class="bg-white rounded-xl border border-gray-100 overflow-hidden hover:shadow-lg transition-all hover:-translate-y-0.5 group block">
+      <div class="h-40 bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center relative overflow-hidden">
+        ${photo}
+        ${l.featured ? '<span class="absolute top-2 left-2 bg-yellow-400 text-yellow-900 text-xs font-bold px-2 py-0.5 rounded-full">Featured</span>' : ''}
+      </div>
+      <div class="p-3">
+        <p class="text-xs text-green-600 font-semibold uppercase tracking-wide mb-1">${escHtml(l.category)}</p>
+        <h3 class="font-semibold text-gray-900 text-sm line-clamp-2 mb-2 group-hover:text-green-600">${escHtml(l.title)}</h3>
+        <p class="text-base font-bold text-green-700">${formatPriceServer(l.price)}</p>
+        <div class="flex items-center justify-between mt-2 text-xs text-gray-400">
+          <span>\u{1F4CD} ${escHtml(l.city)}</span>
+          <span>\u{1F441} ${l.views}</span>
+        </div>
+      </div>
+    </a>`
+}
+
+function renderPaginationHtml(page: number, pages: number): string {
+  if (pages <= 1) return ''
+  let html = ''
+  for (let i = 1; i <= pages; i++) {
+    html += `<button onclick="goToPage(${i})" class="w-9 h-9 rounded-lg text-sm font-medium transition-colors ${i === page ? 'bg-green-600 text-white' : 'bg-white border border-gray-200 text-gray-700 hover:bg-green-50'}">${i}</button>`
+  }
+  return html
+}
+
+function renderListingDetailHtml(l: any, statusBannerHtml = ''): string {
+  const since = l.member_since ? new Date(l.member_since).toLocaleDateString('en-PK', { month: 'long', year: 'numeric' }) : 'Recently'
+  const expiryDate = l.expires_at ? new Date(l.expires_at).toLocaleDateString('en-PK', { day: 'numeric', month: 'short', year: 'numeric' }) : 'N/A'
+
+  let extraData: any = {}
+  try { extraData = JSON.parse(l.extra_data || '{}') } catch (e) {}
+  const badges: [string, string][] = []
+  if (extraData.ram) badges.push(['RAM', extraData.ram])
+  if (extraData.storage) badges.push(['Storage', extraData.storage])
+  if (extraData.display) badges.push(['Display', extraData.display])
+  if (extraData.processor) badges.push(['Processor', extraData.processor])
+  if (extraData.animal_gender) badges.push(['Gender', extraData.animal_gender])
+  if (extraData.animal_age) badges.push(['Age', extraData.animal_age])
+  if (extraData.property_area) badges.push(['Area', extraData.property_area])
+  if (extraData.job_type) badges.push(['Job Type', extraData.job_type])
+  if (extraData.salary_type) badges.push(['Salary', extraData.salary_type])
+  const badgesHtml = badges.length
+    ? `<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5 text-sm">${badges.map(([k, v]) => `<div class="bg-blue-50 rounded-lg p-3"><div class="text-xs text-blue-500 mb-1">${escHtml(k)}</div><div class="font-semibold text-blue-800">${escHtml(v)}</div></div>`).join('')}</div>`
+    : ''
+
+  const photos: string[] = l.photos || []
+  const galleryHtml = photos.length
+    ? `
+        <div class="relative h-80 bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center">
+          <img id="mainPhoto" src="${escHtml(photos[0])}" class="w-full h-full object-contain" alt="${escHtml(l.title)} \u2014 photo 1 of ${photos.length}">
+          ${photos.length > 1 ? `
+          <button onclick="prevPhoto()" aria-label="Previous photo" class="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center text-2xl leading-none pb-1">\u2039</button>
+          <button onclick="nextPhoto()" aria-label="Next photo" class="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center text-2xl leading-none pb-1">\u203A</button>
+          <div id="photoCounter" class="absolute bottom-3 right-3 bg-black/60 text-white text-xs font-medium px-2.5 py-1 rounded-full">1 / ${photos.length}</div>` : ''}
+        </div>
+        ${photos.length > 1 ? `
+        <div class="flex gap-2 p-3 overflow-x-auto bg-white">
+          ${photos.map((p, i) => `<img src="${escHtml(p)}" data-thumb="${i}" onclick="showPhoto(${i})" alt="${escHtml(l.title)} \u2014 thumbnail ${i + 1}" class="w-16 h-16 flex-shrink-0 object-cover rounded-lg cursor-pointer border-2 transition-colors ${i === 0 ? 'border-green-500' : 'border-transparent hover:border-gray-300'}">`).join('')}
+        </div>` : ''}`
+    : `
+        <div class="h-80 bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center">
+          <span class="text-8xl">${CAT_ICONS[l.category] || '\u{1F4E6}'}</span>
+        </div>`
+
+  return `
+    ${statusBannerHtml}
+    <div class="mb-4"><a href="/listings" class="text-sm text-green-600 hover:underline">\u2190 Back to listings</a> <span class="text-gray-300 mx-2">|</span> <span class="text-sm text-gray-500">${escHtml(l.category)}</span></div>
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div class="lg:col-span-2">
+        <div class="bg-white rounded-xl border border-gray-100 overflow-hidden mb-4">
+          ${galleryHtml}
+        </div>
+        <div class="bg-white rounded-xl border border-gray-100 p-6">
+          <div class="flex items-start justify-between gap-4 mb-4">
+            <div>
+              <span class="text-xs text-green-600 font-semibold uppercase tracking-wide">${escHtml(l.category)}${l.sub_category ? ' \u203A ' + escHtml(l.sub_category) : ''}</span>
+              <h1 class="text-2xl font-bold text-gray-900 mt-1">${escHtml(l.title)}</h1>
+            </div>
+            ${l.featured ? '<span class="flex-shrink-0 bg-yellow-100 text-yellow-700 text-xs font-bold px-3 py-1 rounded-full">\u2B50 Featured</span>' : ''}
+          </div>
+          <div class="flex items-center gap-4 mb-5">
+            <span class="text-3xl font-extrabold text-green-700">${formatPriceServer(l.price)}</span>
+            ${l.price_negotiable ? '<span class="text-sm bg-green-50 text-green-700 border border-green-200 px-2.5 py-1 rounded-lg font-medium">Negotiable</span>' : ''}
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5 text-sm">
+            ${l.category !== 'Animals' && l.category !== 'Jobs' && l.category !== 'Services' ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Condition</div><div class="font-semibold capitalize">${escHtml(l.condition || '\u2014')}</div></div>` : ''}
+            <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Location</div><div class="font-semibold">${escHtml(l.city)}${l.area ? ', ' + escHtml(l.area) : ''}</div></div>
+            <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Views</div><div class="font-semibold">\u{1F441} ${l.views}</div></div>
+            <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Expires</div><div class="font-semibold text-xs">${expiryDate}</div></div>
+          </div>
+          ${badgesHtml}
+          <h3 class="font-bold text-gray-900 mb-2">Description</h3>
+          <p class="text-gray-600 leading-relaxed whitespace-pre-wrap text-sm">${escHtml(l.description) || 'No description provided.'}</p>
+        </div>
+      </div>
+      <div class="space-y-4">
+        <div class="bg-white rounded-xl border border-gray-100 p-5">
+          <h3 class="font-bold text-gray-900 mb-3">Seller Information</h3>
+          <div class="flex items-center gap-3 mb-4">
+            <div class="w-12 h-12 bg-green-100 rounded-full flex items-center justify-center text-xl font-bold text-green-700">${escHtml((l.seller_name || '?').charAt(0))}</div>
+            <div>
+              <div class="font-semibold text-gray-900">${escHtml(l.seller_name)}</div>
+              <div class="text-xs text-gray-500">Member since ${since}</div>
+              ${l.seller_verified ? '<span class="inline-flex items-center gap-1 text-xs text-green-600 font-medium mt-0.5">\u2705 Verified Seller</span>' : '<span class="text-xs text-gray-400">\u23F3 Not Verified</span>'}
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-center text-xs mb-4">
+            <div class="bg-gray-50 rounded-lg p-2"><div class="font-bold text-gray-900">${l.seller_total_ads || 0}</div><div class="text-gray-500">Ads</div></div>
+            <div class="bg-gray-50 rounded-lg p-2"><div class="font-bold text-gray-900">${l.seller_rating ? l.seller_rating.toFixed(1) : 'New'}</div><div class="text-gray-500">Rating</div></div>
+            <div class="bg-gray-50 rounded-lg p-2"><div class="font-bold text-gray-900">${l.seller_reviews || 0}</div><div class="text-gray-500">Reviews</div></div>
+          </div>
+          <div id="contactSection">
+            <button onclick="showContact()" class="w-full bg-green-600 text-white font-semibold py-3 rounded-xl hover:bg-green-700 transition-colors mb-2">\u{1F4DE} Show Contact</button>
+            <button onclick="sendMessage()" class="w-full border-2 border-green-600 text-green-700 font-semibold py-3 rounded-xl hover:bg-green-50 transition-colors">\u{1F4AC} Send Message</button>
+          </div>
+        </div>
+        <div class="bg-amber-50 border border-amber-200 rounded-xl p-4">
+          <h4 class="font-bold text-amber-800 text-sm mb-2">\u26A0\uFE0F Safety Tips</h4>
+          <ul class="text-xs text-amber-700 space-y-1">
+            <li>\u2022 Meet in a public place</li>
+            <li>\u2022 Don't pay in advance</li>
+            <li>\u2022 Inspect item before paying</li>
+            <li>\u2022 Report suspicious sellers immediately</li>
+          </ul>
+        </div>
+      </div>
+    </div>`
+}
+
+function buildListingMetaDescription(l: any): string {
+  const desc = (l.description || '').replace(/\s+/g, ' ').trim()
+  const truncated = desc.length > 120 ? desc.slice(0, 117) + '...' : desc
+  const base = `${l.title} for sale in ${l.city}${l.area ? ', ' + l.area : ''} \u2014 ${formatPriceServer(l.price)}.`
+  return escHtml(truncated ? `${base} ${truncated}` : base)
+}
+
+function buildListingJsonLd(l: any): string {
+  const data: any = {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: l.title,
+    description: (l.description || l.title || '').slice(0, 500),
+    offers: {
+      '@type': 'Offer', price: l.price, priceCurrency: 'PKR',
+      availability: 'https://schema.org/InStock', areaServed: l.city,
+    }
+  }
+  if (l.photos && l.photos.length) data.image = l.photos
+  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`
+}
+
+// Shared client-side gallery + contact script for listing detail pages.
+const listingDetailScript = (id: string | number) => `
+      let photoIdx = 0;
+      function showPhoto(i) {
+        const ph = window.GALLERY_PHOTOS || [];
+        if (!ph.length) return;
+        photoIdx = (i + ph.length) % ph.length;
+        const main = document.getElementById('mainPhoto');
+        if (main) main.src = ph[photoIdx];
+        const counter = document.getElementById('photoCounter');
+        if (counter) counter.textContent = (photoIdx + 1) + ' / ' + ph.length;
+        document.querySelectorAll('[data-thumb]').forEach((t, ti) => {
+          t.className = t.className.replace(' border-green-500', '').replace(' border-transparent hover:border-gray-300', '');
+          t.className += ti === photoIdx ? ' border-green-500' : ' border-transparent hover:border-gray-300';
+        });
+      }
+      function prevPhoto() { showPhoto(photoIdx - 1); }
+      function nextPhoto() { showPhoto(photoIdx + 1); }
+      document.addEventListener('keydown', (e) => {
+        const ph = window.GALLERY_PHOTOS || [];
+        if (ph.length < 2) return;
+        if (e.key === 'ArrowLeft') prevPhoto();
+        if (e.key === 'ArrowRight') nextPhoto();
+      });
+
+      // Seller phone is never embedded in the page HTML. It is fetched on demand
+      // from an authenticated endpoint, so it can't be scraped from the markup.
+      async function showContact() {
+        const box = document.getElementById('contactSection');
+        const token = localStorage.getItem('bazaarpk_token');
+        if (!token) { window.location.href = '/login?redirect=/listings/${id}'; return; }
+        box.innerHTML = '<div class="text-center py-3 text-sm text-gray-500">Loading contact...</div>';
+        try {
+          const res = await fetch('/api/listings/${id}/contact', { headers: { 'Authorization': 'Bearer ' + token } });
+          const data = await res.json();
+          if (res.status === 401) { window.location.href = '/login?redirect=/listings/${id}'; return; }
+          if (res.status === 403) {
+            box.innerHTML = '<div class="bg-amber-50 border border-amber-200 rounded-xl p-4 text-center"><p class="text-sm font-semibold text-amber-800 mb-1">Verify your email first</p><p class="text-xs text-amber-700 mb-3">Seller contact details are only shown to members with a verified email address.</p><a href="/verify-email" class="inline-block bg-amber-500 text-white text-sm font-semibold px-4 py-2 rounded-lg hover:bg-amber-600">Verify Email</a></div>';
+            return;
+          }
+          if (!res.ok || !data.phone) {
+            box.innerHTML = '<div class="bg-gray-50 border border-gray-200 rounded-xl p-4 text-center"><p class="text-sm text-gray-600">Seller has not added a phone number.</p></div>';
+            return;
+          }
+          const tel = String(data.phone).replace(/[^0-9+]/g, '');
+          box.innerHTML = '<div class="bg-green-50 border border-green-200 rounded-xl p-4 text-center">'
+            + '<p class="text-sm text-gray-600 mb-1">Contact Seller</p>'
+            + '<a href="tel:' + tel + '" class="text-xl font-bold text-green-700 hover:underline">' + data.phone + '</a>'
+            + '<p class="text-xs text-gray-500 mt-1">Mention BazaarPK when you call</p></div>';
+        } catch (e) {
+          box.innerHTML = '<div class="bg-red-50 border border-red-200 rounded-xl p-4 text-center"><p class="text-sm text-red-600">Could not load contact. Please try again.</p></div>';
+        }
+      }
+      function sendMessage() {
+        const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
+        if (!user) { window.location.href = '/login?redirect=/listings/${id}'; return; }
+        alert('Message feature coming soon!');
+      }`
+
+
 // ─── SECURITY HELPERS ────────────────────────────────────────────────────────
 
 // ─── EMAIL OTP HELPER ────────────────────────────────────────────────────────
@@ -439,87 +768,24 @@ async function auditLog(DB: any, c: any, action: string, userId: number|null, em
 app.get('/api/listings', async (c) => {
   try {
     const { DB } = c.env
-    const page = Math.max(1, parseInt(c.req.query('page') || '1'))
-    const limit = Math.min(50, Math.max(1, parseInt(c.req.query('limit') || '20')))
-    const offset = (page - 1) * limit
-    const sort = c.req.query('sort') || 'newest'
-    const category = c.req.query('category')
-    const city = c.req.query('city')
-    const condition = c.req.query('condition')
-    const minPrice = c.req.query('minPrice')
-    const maxPrice = c.req.query('maxPrice')
-    const search = c.req.query('search')
-
-    let where = "WHERE l.status = 'active' AND l.photo_status = 'approved'"
-    const params: any[] = []
-
-    if (category && category !== 'all' && category !== '') {
-      where += ' AND l.category = ?'
-      params.push(category)
-    }
-    if (city && city !== 'all' && city !== '') {
-      where += ' AND l.city = ?'
-      params.push(city)
-    }
-    if (condition && condition !== 'all' && condition !== '') {
-      where += ' AND l.condition = ?'
-      params.push(condition)
-    }
-    if (minPrice && minPrice !== '') {
-      where += ' AND l.price >= ?'
-      params.push(parseInt(minPrice))
-    }
-    if (maxPrice && maxPrice !== '') {
-      where += ' AND l.price <= ?'
-      params.push(parseInt(maxPrice))
-    }
-    if (search && search !== '') {
-      where += ' AND (l.title LIKE ? OR l.description LIKE ?)'
-      params.push(`%${search}%`, `%${search}%`)
-    }
-
-    const orderMap: Record<string, string> = {
-      'newest': 'l.created_at DESC',
-      'oldest': 'l.created_at ASC',
-      'price_low': 'l.price ASC',
-      'price_high': 'l.price DESC',
-      'popular': 'l.views DESC',
-    }
-    const orderBy = orderMap[sort] || 'l.created_at DESC'
-
-    const countResult = await DB.prepare(
-      `SELECT COUNT(*) as total FROM listings l ${where}`
-    ).bind(...params).first<{ total: number }>()
-
-    const total = countResult?.total || 0
-
-    const rows = await DB.prepare(`
-      SELECT l.id, l.title, l.price, l.price_negotiable, l.category, l.city, l.area,
-             l.condition, l.photos, l.views, l.saves, l.featured, l.created_at,
-             (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
-      FROM listings l
-      JOIN users u ON l.user_id = u.id
-      ${where}
-      ORDER BY l.featured DESC, ${orderBy}
-      LIMIT ? OFFSET ?
-    `).bind(...params, limit, offset).all()
-
-    const items = (rows.results || []).map((r: any) => ({
-      ...r,
-      photos: parsePhotos(r.photos),
-      price_negotiable: r.price_negotiable === 1,
-      featured: r.featured === 1,
-      seller_verified: r.seller_verified === 1,
-    }))
-
-    return c.json({ items, total, page, pages: Math.ceil(total / limit) })
+    const result = await queryListings(DB, {
+      page: parseInt(c.req.query('page') || '1'),
+      limit: parseInt(c.req.query('limit') || '20'),
+      sort: c.req.query('sort'),
+      category: c.req.query('category'),
+      city: c.req.query('city'),
+      condition: c.req.query('condition'),
+      minPrice: c.req.query('minPrice'),
+      maxPrice: c.req.query('maxPrice'),
+      search: c.req.query('search'),
+    })
+    return c.json(result)
   } catch (e: any) {
     console.error('GET /api/listings error:', e)
     return c.json({ error: 'Failed to fetch listings', detail: e?.message }, 500)
   }
 })
 
-// GET /api/listings/featured
 app.get('/api/listings/featured', async (c) => {
   try {
     const { DB } = c.env
@@ -556,55 +822,46 @@ app.get('/api/listings/:id', async (c) => {
     const id = parseInt(c.req.param('id'))
     if (isNaN(id)) return c.json({ error: 'Invalid listing ID' }, 400)
 
-    // Check if the requester is the owner (allows seeing own pending ads)
-    const auth = c.req.header('Authorization')
-    const token = auth?.replace('Bearer ', '').trim()
-    let requestingUserId: number | null = null
-    if (token) {
-      const sess = await DB.prepare(`SELECT user_id FROM sessions WHERE token=? AND expires_at>datetime('now')`).bind(token).first<any>()
-      if (sess) requestingUserId = sess.user_id
-    }
+    const sessionUser = await getSessionUser(DB, c.req.header('Authorization'))
+    const requestingUserId = sessionUser ? sessionUser.id : null
 
-    const row = await DB.prepare(`
-      SELECT l.*, (u.first_name || ' ' || u.last_name) as seller_name, u.phone as seller_phone, u.city as seller_city,
-             u.cnic_verified as seller_verified, u.id as seller_id, u.member_since,
-             u.avatar_url as seller_avatar, 0 as seller_total_ads,
-             NULL as seller_rating, 0 as seller_reviews
-      FROM listings l
-      JOIN users u ON l.user_id = u.id
-      WHERE l.id = ?
-    `).bind(id).first<any>()
+    // ?noview=1 skips the view-count increment (used by client-side owner checks
+    // that re-fetch a listing already counted during server rendering).
+    const incrementView = c.req.query('noview') !== '1'
+    const listing = await queryListingById(DB, id, requestingUserId, incrementView)
+    if (!listing) return c.json({ error: 'Listing not found' }, 404)
 
-    if (!row) return c.json({ error: 'Listing not found' }, 404)
-
-    // Non-owners can only see active+approved listings
-    const isOwner = requestingUserId !== null && row.user_id === requestingUserId
-    if (!isOwner && (row.status !== 'active' || row.photo_status !== 'approved')) {
-      return c.json({ error: 'Listing not found' }, 404)
-    }
-
-    // Only increment views for public (approved) listings
-    if (row.status === 'active' && row.photo_status === 'approved') {
-      await DB.prepare(`UPDATE listings SET views = views + 1 WHERE id = ?`).bind(id).run()
-    }
-
-    return c.json({
-      ...row,
-      photos: parsePhotos(row.photos),
-      price_negotiable: row.price_negotiable === 1,
-      featured: row.featured === 1,
-      seller_verified: row.seller_verified === 1,
-      member_since: row.member_since?.split('T')[0] || row.member_since?.split(' ')[0],
-    })
+    // Never expose the seller's phone in the general listing payload — it is
+    // served only from /api/listings/:id/contact to signed-in, verified users.
+    const { seller_phone, ...safe } = listing
+    return c.json(safe)
   } catch (e: any) {
     console.error('GET /api/listings/:id error:', e)
     return c.json({ error: 'Failed to fetch listing', detail: e?.message }, 500)
   }
 })
 
-// ─── API: PHOTO UPLOAD ───────────────────────────────────────────────────────
-// POST /api/photos/upload — accepts multipart/form-data with image file
-// Returns { id, url } where url = /api/photos/:id
+// Seller contact details — signed in AND email-verified only.
+app.get('/api/listings/:id/contact', async (c) => {
+  try {
+    const { DB } = c.env
+    const id = parseInt(c.req.param('id'))
+    if (isNaN(id)) return c.json({ error: 'Invalid listing ID' }, 400)
+
+    const sessionUser = await getSessionUser(DB, c.req.header('Authorization'))
+    if (!sessionUser) return c.json({ error: 'Sign in to view seller contact details' }, 401)
+    if (!sessionUser.email_verified) return c.json({ error: 'Verify your email to view seller contact details' }, 403)
+
+    const listing = await queryListingById(DB, id, sessionUser.id, false)
+    if (!listing) return c.json({ error: 'Listing not found' }, 404)
+
+    return c.json({ phone: listing.seller_phone || null })
+  } catch (e: any) {
+    console.error('GET /api/listings/:id/contact error:', e)
+    return c.json({ error: 'Failed to fetch contact', detail: e?.message }, 500)
+  }
+})
+
 app.post('/api/photos/upload', async (c) => {
   try {
     const { DB } = c.env
@@ -1229,7 +1486,7 @@ const navHtml = (activePage = '') => `
   <div class="max-w-7xl mx-auto flex justify-between items-center">
     <span class="flex items-center gap-2">
       <span class="hidden sm:flex items-center gap-1.5 text-white/80">🇵🇰</span>
-      <span class="text-orange-300 font-semibold">Pakistan's #1 Trusted Marketplace</span>
+      <span class="text-orange-300 font-semibold">Pakistan's Online Marketplace</span>
       <span class="hidden sm:inline text-white/50">–</span>
       <span class="hidden sm:inline text-white/70">Buy &amp; Sell Safely</span>
     </span>
@@ -1547,10 +1804,10 @@ const footerHtml = `
             <div style="font-size:9px;font-weight:700;letter-spacing:2px;color:#6b7280;text-transform:uppercase;margin-top:1px;">BUY • SELL • ANYTHING!</div>
           </div>
         </div>
-        <p class="text-sm leading-relaxed max-w-sm">Pakistan's safest and most trusted online marketplace. Buy, sell and discover amazing deals near you.</p>
+        <p class="text-sm leading-relaxed max-w-sm">Pakistan's online marketplace to buy, sell, and discover great deals near you.</p>
         <div class="flex items-center gap-3 mt-4">
-          <span class="text-xs bg-green-900/50 text-green-400 px-2 py-1 rounded">SSL Secured</span>
-          <span class="text-xs bg-green-900/50 text-green-400 px-2 py-1 rounded">Buyer Protected</span>
+          <span class="text-xs bg-green-900/50 text-green-400 px-2 py-1 rounded">🔒 Secure Connection</span>
+          <span class="text-xs bg-green-900/50 text-green-400 px-2 py-1 rounded">AI Fraud Detection</span>
 
         </div>
       </div>
@@ -1586,13 +1843,17 @@ const footerHtml = `
   </div>
 </footer>`
 
-const baseHtml = (title: string, body: string, extraHead = '') => `<!DOCTYPE html>
+const baseHtml = (title: string, body: string, extraHead = '', description = "BazaarPK – Pakistan's online marketplace to buy, sell, and discover great deals.") => `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${title} – BazaarPK</title>
-  <meta name="description" content="BazaarPK – Pakistan's safest and most trusted online marketplace. Buy, sell and discover amazing deals.">
+  <meta name="description" content="${description}">
+  <meta property="og:title" content="${title} – BazaarPK">
+  <meta property="og:description" content="${description}">
+  <meta property="og:type" content="website">
+
   <!-- Favicon: inline SVG – BazaarPK badge icon -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%231a237e'/%3E%3Cstop offset='100%25' stop-color='%23e65100'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='3' y='3' width='26' height='26' rx='6' fill='%231a237e'/%3E%3Cpath d='M8 13h16l-1.5 11a2 2 0 01-2 1.8H11.5a2 2 0 01-2-1.8L8 13z' fill='white' opacity='.95'/%3E%3Cpath d='M12 13v-2a4 4 0 018 0v2' stroke='%23ff6b2b' stroke-width='2' stroke-linecap='round' fill='none'/%3E%3Cpath d='M16 17l1 2.5h2.5l-2 1.5.8 2.5-2.3-1.5-2.3 1.5.8-2.5-2-1.5H15z' fill='%23ff6b2b'/%3E%3C/svg%3E">
   <link rel="alternate icon" type="image/png" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a237e'/%3E%3Cpath d='M8 13h16l-1.5 11a2 2 0 01-2 1.8H11.5a2 2 0 01-2-1.8L8 13z' fill='white'/%3E%3Cpath d='M12 13v-2a4 4 0 018 0v2' stroke='%23ff6b2b' stroke-width='2' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
@@ -1677,7 +1938,7 @@ ${body}
     { q: 'Is BazaarPK free to use?', a: 'Yes! Posting ads is completely free. You get 4 free ads per category per month. Premium featured listings will be available soon.' },
     { q: 'How do I report a fraudulent ad?', a: 'On any listing page, tap the <strong>Report</strong> button at the bottom. Our team reviews reports within 2 business hours. Stay safe — never pay in advance without meeting in person.' },
     { q: 'I forgot my password', a: 'Go to the <a href="/login" style="color:#16a34a;text-decoration:underline;">Login page</a> and click <strong>Forgot Password</strong>. A reset link will be sent to your registered email.' },
-    { q: 'How do I verify my account?', a: 'Account verification (CNIC-based KYC) is done from your <a href="/dashboard" style="color:#16a34a;text-decoration:underline;">Dashboard → Profile</a>. Verified sellers get a blue ✓ badge on their listings.' },
+    { q: 'How do I verify my account?', a: 'Account verification is handled by our team from your <a href="/dashboard" style="color:#16a34a;text-decoration:underline;">Dashboard → Profile</a>. Verified sellers get a blue ✓ badge on their listings.' },
     { q: 'Talk to a human / contact support', a: null },
   ];
 
@@ -1945,8 +2206,8 @@ app.get('/', async (c) => {
           <!-- CENTER spacer with trust pills -->
           <div class="hidden lg:flex flex-1 flex-col items-center justify-center gap-2 z-10 px-6">
             <div class="flex flex-wrap justify-center gap-2">
-              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🔒 KYC Verified</span>
-              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🛡️ Buyer Protection</span>
+              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🔎 Reviewed Listings</span>
+              <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">🤖 AI Fraud Detection</span>
               <span style="background:rgba(255,255,255,0.18);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.3);color:white;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;">✅ Free to Post</span>
 
             </div>
@@ -2257,11 +2518,11 @@ app.get('/', async (c) => {
     <div class="bg-white border-b border-gray-100 py-3 shadow-sm">
       <div class="max-w-7xl mx-auto px-4">
         <div class="flex flex-wrap justify-center gap-x-6 gap-y-1.5 text-xs text-gray-500 font-medium">
-          <span class="flex items-center gap-1">🔒 KYC Verified Sellers</span>
-          <span class="flex items-center gap-1">🛡️ 256-bit SSL Encryption</span>
-          <span class="flex items-center gap-1">✅ Buyer Guarantee</span>
-          <span class="flex items-center gap-1">📞 24/7 Customer Support</span>
-          <span class="flex items-center gap-1">↩️ Easy Return Policy</span>
+          <span class="flex items-center gap-1">🆓 Free to Post</span>
+          <span class="flex items-center gap-1">🔎 Manually Reviewed Ads</span>
+          <span class="flex items-center gap-1">🤖 AI Fraud Detection</span>
+          <span class="flex items-center gap-1">💬 In-App Secure Chat</span>
+          <span class="flex items-center gap-1">⏰ Listing Expiry Dates</span>
 
         </div>
       </div>
@@ -2321,7 +2582,7 @@ app.get('/', async (c) => {
           ${[
             ['01', '📸', 'Post Your Ad', 'Take photos, fill in details, and list your item for free in under 2 minutes.'],
             ['02', '💬', 'Chat Securely', 'Receive inquiries via our encrypted in-app chat. No personal number sharing needed.'],
-            ['03', '🤝', 'Deal Safely', 'Meet at a safe location or use our escrow service. Rate your experience.'],
+            ['03', '🤝', 'Deal Safely', 'Meet at a safe location and rate your experience afterward.'],
           ].map(([num, icon, title, desc]) => `
             <div class="relative bg-white rounded-2xl border border-gray-100 p-6 shadow-sm hover:shadow-md transition-shadow">
               <div class="text-4xl mb-4">${icon}</div>
@@ -2343,9 +2604,9 @@ app.get('/', async (c) => {
         </div>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-10">
           ${[
-            ['🪪', 'CNIC Verification', 'All sellers verify their identity with CNIC.'],
+            ['🔎', 'Manually Reviewed Ads', 'Every listing is checked by our team before it goes live.'],
             ['⭐', 'Review & Rating System', 'See ratings and transaction history before you buy.'],
-            ['🔐', 'Escrow Payment', 'Money is held safely until you confirm delivery.'],
+            ['⏰', 'Listing Expiry Dates', 'Every ad shows exactly when it expires — no guessing.'],
             ['🤖', 'Fraud Detection AI', 'Our AI monitors listings 24/7 and flags suspicious behavior.'],
           ].map(([icon, title, desc]) => `
             <div class="bg-white/5 rounded-xl p-4 border border-white/10">
@@ -2354,14 +2615,7 @@ app.get('/', async (c) => {
               <p class="text-xs text-gray-400">${desc}</p>
             </div>`).join('')}
         </div>
-        <div class="bg-white/5 rounded-2xl p-6 border border-white/10">
-          <h3 class="font-bold text-center mb-5">Platform Safety Score</h3>
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
-            ${[['Verified Sellers', '87%'], ['Successful Transactions', '98%'], ['Fraud Prevention Rate', '99%'], ['User Satisfaction', '94%']].map(([label, val]) => `
-              <div><div class="text-3xl font-extrabold text-green-400">${val}</div><div class="text-xs text-gray-400 mt-1">${label}</div></div>`).join('')}
-          </div>
-        </div>
-      </div>
+              </div>
     </section>
 
     <!-- Why Choose -->
@@ -2371,7 +2625,7 @@ app.get('/', async (c) => {
         <p class="text-gray-500 mb-10 text-sm">Built from the ground up to fix everything that's broken with other platforms</p>
         <div class="grid grid-cols-2 md:grid-cols-3 gap-5 text-left">
           ${[
-            ['🛡️', 'Safe & Fraud-Free', 'CNIC-verified sellers, AI fraud detection, and Buyer Protection escrow — so you never lose money to scams.'],
+            ['🛡️', 'Safe & Fraud-Free', 'AI fraud detection, manually reviewed listings, and secure in-app chat — built to keep scams out.'],
             ['🆓', 'Free to Post', '4 free ads per category every month. No credit card, no hidden charges. Post in under 2 minutes.'],
             ['⭐', 'Honest Reviews', "Every seller has a transparent rating and transaction history so you always know who you're dealing with."],
             ['⏰', 'Listing Expiry Dates', 'Every ad shows exactly when it expires — no more wondering if a listing is still active.'],
@@ -2403,18 +2657,41 @@ app.get('/', async (c) => {
 })
 
 // ─── LISTINGS PAGE ───────────────────────────────────────────────────────────
-app.get('/listings', (c) => {
-  const catIcons: Record<string, string> = {
-    'Mobile & Computers': '📱', 'Cars': '🚗', 'Property': '🏠',
-    'Furniture': '🛋️', 'Fashion': '👗', 'Bikes': '🏍️', 'Jobs': '💼',
-    'Kids': '🧸', 'Services': '🔧', 'Animals': '🐾', 'Sports': '⚽', 'Books': '📚', 'Other': '📦'
+app.get('/listings', async (c) => {
+  const { DB } = c.env
+  const query = {
+    category: c.req.query('category') || '',
+    city: c.req.query('city') || '',
+    condition: c.req.query('condition') || '',
+    minPrice: c.req.query('minPrice') || '',
+    maxPrice: c.req.query('maxPrice') || '',
+    search: c.req.query('search') || '',
+    sort: c.req.query('sort') || 'newest',
+    page: parseInt(c.req.query('page') || '1') || 1,
   }
 
-  return c.html(baseHtml('Browse Ads', `
+  let result: { items: any[], total: number, page: number, pages: number }
+  try {
+    result = await queryListings(DB, query)
+  } catch (e) {
+    console.error('SSR /listings query error:', e)
+    result = { items: [], total: 0, page: 1, pages: 0 }
+  }
+
+  const gridHtml = result.items.length
+    ? result.items.map(renderListingCardHtml).join('')
+    : `<div class="col-span-full text-center py-16"><div class="text-5xl mb-3">\u{1F50D}</div><p class="text-gray-500 font-medium">No listings found</p><p class="text-sm text-gray-400 mt-1">Try adjusting your filters</p><a href="/listings" class="inline-block mt-4 text-green-600 font-semibold text-sm hover:underline">Clear Filters</a></div>`
+  const paginationHtml = renderPaginationHtml(result.page, result.pages)
+  const resultsCountText = `${result.total} listing${result.total !== 1 ? 's' : ''} found`
+  const pageTitle = query.category ? `${query.category} for Sale` : 'Browse Ads'
+  const pageDescription = query.category
+    ? escHtml(`Browse ${query.category} listings for sale in Pakistan on BazaarPK.${query.city ? ' Filtered by ' + query.city + '.' : ''}`)
+    : undefined
+
+  return c.html(baseHtml(pageTitle, `
     ${navHtml('listings')}
     <div class="max-w-7xl mx-auto px-4 py-8">
       <div class="flex flex-col lg:flex-row gap-6">
-        <!-- Filters Sidebar -->
         <aside class="lg:w-64 flex-shrink-0">
           <div class="bg-white rounded-xl border border-gray-100 p-5 sticky top-20">
             <h3 class="font-bold text-gray-900 mb-4">Filters</h3>
@@ -2422,31 +2699,31 @@ app.get('/listings', (c) => {
               <div>
                 <label class="block text-xs font-semibold text-gray-600 mb-1.5">Category</label>
                 <select id="filterCategory" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 focus:border-transparent outline-none">
-                  <option value="all">All Categories</option>
-                  ${CATEGORIES.map(c => `<option value="${c}">${catIcons[c] || ''} ${c}</option>`).join('')}
+                  <option value="all" ${!query.category ? 'selected' : ''}>All Categories</option>
+                  ${CATEGORIES.map(cat => `<option value="${cat}" ${query.category === cat ? 'selected' : ''}>${CAT_ICONS[cat] || ''} ${cat}</option>`).join('')}
                 </select>
               </div>
               <div>
                 <label class="block text-xs font-semibold text-gray-600 mb-1.5">City</label>
                 <select id="filterCity" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
-                  <option value="all">All Cities</option>
-                  ${CITIES.map(city => `<option value="${city}">${city}</option>`).join('')}
+                  <option value="all" ${!query.city ? 'selected' : ''}>All Cities</option>
+                  ${CITIES.map(city => `<option value="${city}" ${query.city === city ? 'selected' : ''}>${city}</option>`).join('')}
                 </select>
               </div>
               <div>
                 <label class="block text-xs font-semibold text-gray-600 mb-1.5">Condition</label>
                 <select id="filterCondition" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
-                  <option value="all">Any Condition</option>
-                  <option value="new">New</option>
-                  <option value="used">Used</option>
-                  <option value="refurbished">Refurbished</option>
+                  <option value="all" ${!query.condition ? 'selected' : ''}>Any Condition</option>
+                  <option value="new" ${query.condition === 'new' ? 'selected' : ''}>New</option>
+                  <option value="used" ${query.condition === 'used' ? 'selected' : ''}>Used</option>
+                  <option value="refurbished" ${query.condition === 'refurbished' ? 'selected' : ''}>Refurbished</option>
                 </select>
               </div>
               <div>
                 <label class="block text-xs font-semibold text-gray-600 mb-1.5">Price Range (Rs)</label>
                 <div class="flex gap-2">
-                  <input id="filterMinPrice" type="number" placeholder="Min" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
-                  <input id="filterMaxPrice" type="number" placeholder="Max" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <input id="filterMinPrice" type="number" placeholder="Min" value="${escHtml(query.minPrice)}" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <input id="filterMaxPrice" type="number" placeholder="Max" value="${escHtml(query.maxPrice)}" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
                 </div>
               </div>
               <button onclick="applyFilters()" class="w-full bg-green-600 text-white font-semibold py-2.5 rounded-lg hover:bg-green-700 transition-colors text-sm">Apply Filters</button>
@@ -2455,47 +2732,40 @@ app.get('/listings', (c) => {
           </div>
         </aside>
 
-        <!-- Main Content -->
         <main class="flex-1">
           <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-5">
             <div>
-              <h1 class="text-xl font-bold text-gray-900">Browse Ads</h1>
-              <p id="resultsCount" class="text-sm text-gray-500 mt-0.5">Loading...</p>
+              <h1 class="text-xl font-bold text-gray-900">${query.category ? escHtml(query.category) : 'Browse Ads'}</h1>
+              <p id="resultsCount" class="text-sm text-gray-500 mt-0.5">${resultsCountText}</p>
             </div>
             <div class="flex items-center gap-3">
               <div class="relative">
-                <input id="searchInput" type="text" placeholder="Search listings..." class="border border-gray-200 rounded-lg pl-9 pr-3 py-2 text-sm w-52 focus:ring-2 focus:ring-green-500 outline-none">
+                <input id="searchInput" type="text" placeholder="Search listings..." value="${escHtml(query.search)}" class="border border-gray-200 rounded-lg pl-9 pr-3 py-2 text-sm w-52 focus:ring-2 focus:ring-green-500 outline-none">
                 <svg class="w-4 h-4 text-gray-400 absolute left-2.5 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
               </div>
               <select id="sortSelect" class="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
-                <option value="newest">Newest First</option>
-                <option value="oldest">Oldest First</option>
-                <option value="price_low">Price: Low to High</option>
-                <option value="price_high">Price: High to Low</option>
-                <option value="popular">Most Popular</option>
+                <option value="newest" ${query.sort === 'newest' ? 'selected' : ''}>Newest First</option>
+                <option value="oldest" ${query.sort === 'oldest' ? 'selected' : ''}>Oldest First</option>
+                <option value="price_low" ${query.sort === 'price_low' ? 'selected' : ''}>Price: Low to High</option>
+                <option value="price_high" ${query.sort === 'price_high' ? 'selected' : ''}>Price: High to Low</option>
+                <option value="popular" ${query.sort === 'popular' ? 'selected' : ''}>Most Popular</option>
               </select>
             </div>
           </div>
 
           <div id="listingsGrid" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-            <div class="col-span-full flex items-center justify-center py-16">
-              <div class="flex flex-col items-center gap-3">
-                <div class="w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin"></div>
-                <p class="text-sm text-gray-500">Loading listings...</p>
-              </div>
-            </div>
+            ${gridHtml}
           </div>
 
-          <div id="pagination" class="flex justify-center gap-2 mt-8"></div>
+          <div id="pagination" class="flex justify-center gap-2 mt-8">${paginationHtml}</div>
         </main>
       </div>
     </div>
     ${footerHtml}
 
     <script>
-    const catIcons = ${JSON.stringify(catIcons)};
-    let currentPage = 1;
-    const params = new URLSearchParams(window.location.search);
+    const catIcons = ${JSON.stringify(CAT_ICONS)};
+    let currentPage = ${result.page};
 
     function formatPrice(p) {
       if (p >= 10000000) return 'Rs ' + (p/10000000).toFixed(1) + ' Cr';
@@ -2516,23 +2786,28 @@ app.get('/listings', (c) => {
       };
     }
 
-    async function loadListings() {
+    async function loadListings(pushUrl) {
       const grid = document.getElementById('listingsGrid');
       const f = getFilters();
       grid.innerHTML = '<div class="col-span-full flex items-center justify-center py-16"><div class="flex flex-col items-center gap-3"><div class="w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin"></div><p class="text-sm text-gray-500">Loading listings...</p></div></div>';
-      
+
       const qs = new URLSearchParams();
-      Object.entries(f).forEach(([k,v]) => v && qs.set(k, String(v)));
-      
+      Object.entries(f).forEach(([k,v]) => v && v !== 'all' && qs.set(k, String(v)));
+
       try {
         const res = await fetch('/api/listings?' + qs.toString());
         if (!res.ok) throw new Error('API error: ' + res.status);
         const data = await res.json();
-        
+
         document.getElementById('resultsCount').textContent = data.total + ' listing' + (data.total !== 1 ? 's' : '') + ' found';
-        
+        if (pushUrl) {
+          const newQs = new URLSearchParams(qs); newQs.delete('page');
+          const q = newQs.toString();
+          history.replaceState(null, '', '/listings' + (q ? '?' + q : ''));
+        }
+
         if (!data.items || data.items.length === 0) {
-          grid.innerHTML = '<div class="col-span-full text-center py-16"><div class="text-5xl mb-3">🔍</div><p class="text-gray-500 font-medium">No listings found</p><p class="text-sm text-gray-400 mt-1">Try adjusting your filters</p><a href="/listings" class="inline-block mt-4 text-green-600 font-semibold text-sm hover:underline">Clear Filters</a></div>';
+          grid.innerHTML = '<div class="col-span-full text-center py-16"><div class="text-5xl mb-3">\u{1F50D}</div><p class="text-gray-500 font-medium">No listings found</p><p class="text-sm text-gray-400 mt-1">Try adjusting your filters</p><a href="/listings" class="inline-block mt-4 text-green-600 font-semibold text-sm hover:underline">Clear Filters</a></div>';
           document.getElementById('pagination').innerHTML = '';
           return;
         }
@@ -2540,7 +2815,7 @@ app.get('/listings', (c) => {
         grid.innerHTML = data.items.map(l => \`
           <a href="/listings/\${l.id}" class="bg-white rounded-xl border border-gray-100 overflow-hidden hover:shadow-lg transition-all hover:-translate-y-0.5 group block">
             <div class="h-40 bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center relative overflow-hidden">
-              \${l.photos && l.photos[0] ? \`<img src="\${l.photos[0]}" class="w-full h-full object-cover" alt="\${l.title}" loading="lazy">\` : \`<span class="text-4xl">\${catIcons[l.category] || '📦'}</span>\`}
+              \${l.photos && l.photos[0] ? \`<img src="\${l.photos[0]}" class="w-full h-full object-cover" alt="\${l.title}" loading="lazy">\` : \`<span class="text-4xl">\${catIcons[l.category] || '\u{1F4E6}'}</span>\`}
               \${l.featured ? '<span class="absolute top-2 left-2 bg-yellow-400 text-yellow-900 text-xs font-bold px-2 py-0.5 rounded-full">Featured</span>' : ''}
             </div>
             <div class="p-3">
@@ -2548,13 +2823,12 @@ app.get('/listings', (c) => {
               <h3 class="font-semibold text-gray-900 text-sm line-clamp-2 mb-2 group-hover:text-green-600">\${l.title}</h3>
               <p class="text-base font-bold text-green-700">\${formatPrice(l.price)}</p>
               <div class="flex items-center justify-between mt-2 text-xs text-gray-400">
-                <span>📍 \${l.city}</span>
-                <span>👁 \${l.views}</span>
+                <span>\u{1F4CD} \${l.city}</span>
+                <span>\u{1F441} \${l.views}</span>
               </div>
             </div>
           </a>\`).join('');
 
-        // Pagination
         const pag = document.getElementById('pagination');
         if (data.pages > 1) {
           let html = '';
@@ -2567,12 +2841,12 @@ app.get('/listings', (c) => {
         }
       } catch(e) {
         console.error('Error loading listings:', e);
-        grid.innerHTML = '<div class="col-span-full text-center py-16"><div class="text-5xl mb-3">⚠️</div><p class="text-gray-500 font-medium">Failed to load listings</p><button onclick="loadListings()" class="mt-4 text-green-600 font-semibold text-sm hover:underline">Retry</button></div>';
+        grid.innerHTML = '<div class="col-span-full text-center py-16"><div class="text-5xl mb-3">\u26A0\uFE0F</div><p class="text-gray-500 font-medium">Failed to load listings</p><button onclick="loadListings()" class="mt-4 text-green-600 font-semibold text-sm hover:underline">Retry</button></div>';
       }
     }
 
-    function goToPage(p) { currentPage = p; loadListings(); window.scrollTo(0,0); }
-    function applyFilters() { currentPage = 1; loadListings(); }
+    function goToPage(p) { currentPage = p; loadListings(true); window.scrollTo(0,0); }
+    function applyFilters() { currentPage = 1; loadListings(true); }
     function clearFilters() {
       document.getElementById('filterCategory').value = 'all';
       document.getElementById('filterCity').value = 'all';
@@ -2582,117 +2856,132 @@ app.get('/listings', (c) => {
       document.getElementById('searchInput').value = '';
       document.getElementById('sortSelect').value = 'newest';
       currentPage = 1;
-      loadListings();
+      loadListings(true);
     }
 
-    // Pre-fill from URL params
-    if (params.get('category')) document.getElementById('filterCategory').value = params.get('category');
-    if (params.get('city')) document.getElementById('filterCity').value = params.get('city');
-    if (params.get('sort')) document.getElementById('sortSelect').value = params.get('sort');
-    if (params.get('search')) document.getElementById('searchInput').value = params.get('search');
-
-    // Search on enter
+    // Initial results are server-rendered, so this JS only runs once the visitor
+    // actually interacts with filters/search/sort.
     document.getElementById('searchInput').addEventListener('keyup', e => { if (e.key === 'Enter') applyFilters(); });
     document.getElementById('sortSelect').addEventListener('change', () => applyFilters());
-
-    loadListings();
     </script>
-  `))
+  `, '', pageDescription))
 })
 
-// ─── LISTING DETAIL PAGE ─────────────────────────────────────────────────────
 app.get('/listings/:id', async (c) => {
-  const id = c.req.param('id')
-  return c.html(baseHtml('Listing Detail', `
-    ${navHtml('listings')}
-    <div class="max-w-5xl mx-auto px-4 py-8" id="listingContainer">
-      <div class="flex items-center justify-center py-20">
-        <div class="w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin"></div>
+  const { DB } = c.env
+  const id = parseInt(c.req.param('id'))
+
+  const notFoundBody = `
+    <div class="text-center py-20"><p class="text-5xl mb-3">\u{1F615}</p><p class="text-gray-500 text-lg font-medium">Listing not found</p><a href="/listings" class="mt-4 inline-block text-green-600 hover:underline">Back to listings</a></div>`
+
+  if (isNaN(id)) {
+    return c.html(baseHtml('Listing Not Found', `
+      ${navHtml('listings')}
+      <div class="max-w-5xl mx-auto px-4 py-8">${notFoundBody}</div>
+      ${footerHtml}
+    `), 404)
+  }
+
+  let listing: any = null
+  try {
+    listing = await queryListingById(DB, id, null)
+  } catch (e) {
+    console.error('SSR /listings/:id query error:', e)
+  }
+
+  // Publicly visible (active + approved): full server-rendered detail page.
+  if (listing) {
+    return c.html(baseHtml(escHtml(listing.title || 'Listing'), `
+      ${navHtml('listings')}
+      <div class="max-w-5xl mx-auto px-4 py-8" id="listingContainer">
+        ${renderListingDetailHtml(listing)}
       </div>
-    </div>
+      ${footerHtml}
+      <script>
+      window.GALLERY_PHOTOS = ${JSON.stringify(listing.photos || [])};
+      ${listingDetailScript(id)}
+      </script>
+    `, buildListingJsonLd(listing), buildListingMetaDescription(listing)))
+  }
+
+  // Not publicly visible — 404 for guests and bots, but the owner's own browser
+  // can reveal their pending/rejected ad via an authenticated check.
+  return c.html(baseHtml('Listing Not Found', `
+    ${navHtml('listings')}
+    <div class="max-w-5xl mx-auto px-4 py-8" id="listingContainer">${notFoundBody}</div>
     ${footerHtml}
     <script>
-    const catIcons = {"Mobile & Computers":"📱","Cars":"🚗","Property":"🏠","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"};
+    const catIcons = ${JSON.stringify(CAT_ICONS)};
+    window.GALLERY_PHOTOS = [];
     function formatPrice(p) {
       if (p >= 10000000) return 'Rs ' + (p/10000000).toFixed(1) + ' Cr';
       if (p >= 100000) return 'Rs ' + (p/100000).toFixed(1) + ' Lac';
       return 'Rs ' + p.toLocaleString('en-PK');
     }
-    async function loadListing() {
+    ${listingDetailScript(id)}
+    (async function() {
       const container = document.getElementById('listingContainer');
       const _token = localStorage.getItem('bazaarpk_token');
-      const _user  = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
-      try {
-        const headers = _token ? { 'Authorization': 'Bearer ' + _token } : {};
-        const res = await fetch('/api/listings/${id}', { headers });
-        if (!res.ok) {
-          container.innerHTML = '<div class="text-center py-20"><p class="text-5xl mb-3">😕</p><p class="text-gray-500 text-lg font-medium">Listing not found</p><a href="/listings" class="mt-4 inline-block text-green-600 hover:underline">Back to listings</a></div>';
-          return;
-        }
-        const l = await res.json();
-        document.title = l.title + ' – BazaarPK';
+      const _user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
+      if (!_token || !_user) return;
 
-        // Show pending/rejected banner for owner
-        const isOwner = _user && _user.id === l.seller_id;
+      try {
+        const res = await fetch('/api/listings/${id}?noview=1', { headers: { 'Authorization': 'Bearer ' + _token } });
+        if (!res.ok) return;
+        const l = await res.json();
+        if (!l || l.seller_id !== _user.id) return;
+
+        document.title = l.title + ' \u2013 BazaarPK';
+        window.GALLERY_PHOTOS = l.photos || [];
         let statusBanner = '';
-        if (isOwner && l.photo_status === 'pending_review') {
-          statusBanner = '<div class="bg-amber-50 border border-amber-300 rounded-xl px-5 py-4 mb-5 flex items-start gap-3"><span class="text-2xl">⏳</span><div><p class="font-bold text-amber-800">Your ad is under review</p><p class="text-sm text-amber-700 mt-0.5">Our team will review your listing within 24 hours. Once approved, it will appear publicly in Browse.</p></div></div>';
-        } else if (isOwner && l.photo_status === 'rejected') {
-          statusBanner = '<div class="bg-red-50 border border-red-300 rounded-xl px-5 py-4 mb-5 flex items-start gap-3"><span class="text-2xl">❌</span><div><p class="font-bold text-red-800">Ad rejected</p><p class="text-sm text-red-700 mt-0.5">' + (l.rejection_reason || 'Please review our guidelines and repost.') + '</p></div></div>';
+        if (l.photo_status === 'pending_review') {
+          statusBanner = '<div class="bg-amber-50 border border-amber-300 rounded-xl px-5 py-4 mb-5 flex items-start gap-3"><span class="text-2xl">\u23F3</span><div><p class="font-bold text-amber-800">Your ad is under review</p><p class="text-sm text-amber-700 mt-0.5">Our team will review your listing within 24 hours. Once approved, it will appear publicly in Browse.</p></div></div>';
+        } else if (l.photo_status === 'rejected') {
+          statusBanner = '<div class="bg-red-50 border border-red-300 rounded-xl px-5 py-4 mb-5 flex items-start gap-3"><span class="text-2xl">\u274C</span><div><p class="font-bold text-red-800">Ad rejected</p><p class="text-sm text-red-700 mt-0.5">' + (l.rejection_reason || 'Please review our guidelines and repost.') + '</p></div></div>';
         }
+
+        const ph = l.photos || [];
+        const gallery = !ph.length
+          ? \`<div class="h-80 bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center"><span class="text-8xl">\${catIcons[l.category]||'\u{1F4E6}'}</span></div>\`
+          : \`<div class="relative h-80 bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center">
+              <img id="mainPhoto" src="\${ph[0]}" class="w-full h-full object-contain" alt="\${l.title}">
+              \${ph.length > 1 ? \`<button onclick="prevPhoto()" aria-label="Previous photo" class="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center text-2xl leading-none pb-1">\u2039</button>
+              <button onclick="nextPhoto()" aria-label="Next photo" class="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center text-2xl leading-none pb-1">\u203A</button>
+              <div id="photoCounter" class="absolute bottom-3 right-3 bg-black/60 text-white text-xs font-medium px-2.5 py-1 rounded-full">1 / \${ph.length}</div>\` : ''}
+            </div>
+            \${ph.length > 1 ? \`<div class="flex gap-2 p-3 overflow-x-auto bg-white">\${ph.map((p, i) => \`<img src="\${p}" data-thumb="\${i}" onclick="showPhoto(\${i})" alt="thumbnail \${i+1}" class="w-16 h-16 flex-shrink-0 object-cover rounded-lg cursor-pointer border-2 transition-colors \${i === 0 ? 'border-green-500' : 'border-transparent hover:border-gray-300'}">\`).join('')}</div>\` : ''}\`;
 
         const since = l.member_since ? new Date(l.member_since).toLocaleDateString('en-PK', {month:'long',year:'numeric'}) : 'Recently';
         const expiryDate = l.expires_at ? new Date(l.expires_at).toLocaleDateString('en-PK', {day:'numeric',month:'short',year:'numeric'}) : 'N/A';
         container.innerHTML = \`
           \${statusBanner}
-          <div class="mb-4"><a href="/listings" class="text-sm text-green-600 hover:underline">← Back to listings</a> <span class="text-gray-300 mx-2">|</span> <span class="text-sm text-gray-500">\${l.category}</span></div>
+          <div class="mb-4"><a href="/listings" class="text-sm text-green-600 hover:underline">\u2190 Back to listings</a> <span class="text-gray-300 mx-2">|</span> <span class="text-sm text-gray-500">\${l.category}</span></div>
           <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div class="lg:col-span-2">
-              <div class="bg-white rounded-xl border border-gray-100 overflow-hidden mb-4">
-                <div class="h-80 bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center">
-                  \${l.photos && l.photos[0] ? \`<img src="\${l.photos[0]}" class="w-full h-full object-contain" alt="\${l.title}">\` : \`<span class="text-8xl">\${catIcons[l.category]||'📦'}</span>\`}
-                </div>
-              </div>
+              <div class="bg-white rounded-xl border border-gray-100 overflow-hidden mb-4">\${gallery}</div>
               <div class="bg-white rounded-xl border border-gray-100 p-6">
                 <div class="flex items-start justify-between gap-4 mb-4">
                   <div>
-                    <span class="text-xs text-green-600 font-semibold uppercase tracking-wide">\${l.category}\${l.sub_category?' › '+l.sub_category:''}</span>
+                    <span class="text-xs text-green-600 font-semibold uppercase tracking-wide">\${l.category}\${l.sub_category?' \u203A '+l.sub_category:''}</span>
                     <h1 class="text-2xl font-bold text-gray-900 mt-1">\${l.title}</h1>
                   </div>
-                  \${l.featured ? '<span class="flex-shrink-0 bg-yellow-100 text-yellow-700 text-xs font-bold px-3 py-1 rounded-full">⭐ Featured</span>' : ''}
+                  \${l.featured ? '<span class="flex-shrink-0 bg-yellow-100 text-yellow-700 text-xs font-bold px-3 py-1 rounded-full">\u2B50 Featured</span>' : ''}
                 </div>
                 <div class="flex items-center gap-4 mb-5">
                   <span class="text-3xl font-extrabold text-green-700">\${formatPrice(l.price)}</span>
                   \${l.price_negotiable ? '<span class="text-sm bg-green-50 text-green-700 border border-green-200 px-2.5 py-1 rounded-lg font-medium">Negotiable</span>' : ''}
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5 text-sm">
-                  \${l.category !== 'Animals' && l.category !== 'Jobs' && l.category !== 'Services' ? \`<div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Condition</div><div class="font-semibold capitalize">\${l.condition||'—'}</div></div>\` : ''}
+                  \${l.category !== 'Animals' && l.category !== 'Jobs' && l.category !== 'Services' ? \`<div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Condition</div><div class="font-semibold capitalize">\${l.condition||'\u2014'}</div></div>\` : ''}
                   <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Location</div><div class="font-semibold">\${l.city}\${l.area?', '+l.area:''}</div></div>
-                  <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Views</div><div class="font-semibold">👁 \${l.views}</div></div>
+                  <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Views</div><div class="font-semibold">\u{1F441} \${l.views}</div></div>
                   <div class="bg-gray-50 rounded-lg p-3"><div class="text-xs text-gray-500 mb-1">Expires</div><div class="font-semibold text-xs">\${expiryDate}</div></div>
                 </div>
-                \${(()=>{
-                  let ed = {};
-                  try { ed = JSON.parse(l.extra_data||'{}'); } catch(e){}
-                  const badges = [];
-                  if (ed.ram) badges.push(['RAM', ed.ram]);
-                  if (ed.storage) badges.push(['Storage', ed.storage]);
-                  if (ed.display) badges.push(['Display', ed.display]);
-                  if (ed.processor) badges.push(['Processor', ed.processor]);
-                  if (ed.animal_gender) badges.push(['Gender', ed.animal_gender]);
-                  if (ed.animal_age) badges.push(['Age', ed.animal_age]);
-                  if (ed.property_area) badges.push(['Area', ed.property_area]);
-                  if (ed.job_type) badges.push(['Job Type', ed.job_type]);
-                  if (ed.salary_type) badges.push(['Salary', ed.salary_type]);
-                  if (!badges.length) return '';
-                  return \`<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5 text-sm">\${badges.map(([k,v])=>\`<div class="bg-blue-50 rounded-lg p-3"><div class="text-xs text-blue-500 mb-1">\${k}</div><div class="font-semibold text-blue-800">\${v}</div></div>\`).join('')}</div>\`;
-                })()}
                 <h3 class="font-bold text-gray-900 mb-2">Description</h3>
                 <p class="text-gray-600 leading-relaxed whitespace-pre-wrap text-sm">\${l.description || 'No description provided.'}</p>
               </div>
             </div>
             <div class="space-y-4">
-              <!-- Seller Card -->
               <div class="bg-white rounded-xl border border-gray-100 p-5">
                 <h3 class="font-bold text-gray-900 mb-3">Seller Information</h3>
                 <div class="flex items-center gap-3 mb-4">
@@ -2700,49 +2989,31 @@ app.get('/listings/:id', async (c) => {
                   <div>
                     <div class="font-semibold text-gray-900">\${l.seller_name}</div>
                     <div class="text-xs text-gray-500">Member since \${since}</div>
-                    \${l.seller_verified ? '<span class="inline-flex items-center gap-1 text-xs text-green-600 font-medium mt-0.5">✅ CNIC Verified</span>' : '<span class="text-xs text-gray-400">⏳ Not Verified</span>'}
+                    \${l.seller_verified ? '<span class="inline-flex items-center gap-1 text-xs text-green-600 font-medium mt-0.5">\u2705 Verified Seller</span>' : '<span class="text-xs text-gray-400">\u23F3 Not Verified</span>'}
                   </div>
                 </div>
-                <div class="grid grid-cols-3 gap-2 text-center text-xs mb-4">
-                  <div class="bg-gray-50 rounded-lg p-2"><div class="font-bold text-gray-900">\${l.seller_total_ads||0}</div><div class="text-gray-500">Ads</div></div>
-                  <div class="bg-gray-50 rounded-lg p-2"><div class="font-bold text-gray-900">\${l.seller_rating?l.seller_rating.toFixed(1):'New'}</div><div class="text-gray-500">Rating</div></div>
-                  <div class="bg-gray-50 rounded-lg p-2"><div class="font-bold text-gray-900">\${l.seller_reviews||0}</div><div class="text-gray-500">Reviews</div></div>
-                </div>
                 <div id="contactSection">
-                  <button onclick="showContact()" class="w-full bg-green-600 text-white font-semibold py-3 rounded-xl hover:bg-green-700 transition-colors mb-2">📞 Show Contact</button>
-                  <button onclick="sendMessage()" class="w-full border-2 border-green-600 text-green-700 font-semibold py-3 rounded-xl hover:bg-green-50 transition-colors">💬 Send Message</button>
+                  <button onclick="showContact()" class="w-full bg-green-600 text-white font-semibold py-3 rounded-xl hover:bg-green-700 transition-colors mb-2">\u{1F4DE} Show Contact</button>
+                  <button onclick="sendMessage()" class="w-full border-2 border-green-600 text-green-700 font-semibold py-3 rounded-xl hover:bg-green-50 transition-colors">\u{1F4AC} Send Message</button>
                 </div>
               </div>
-              <!-- Safety Tips -->
               <div class="bg-amber-50 border border-amber-200 rounded-xl p-4">
-                <h4 class="font-bold text-amber-800 text-sm mb-2">⚠️ Safety Tips</h4>
+                <h4 class="font-bold text-amber-800 text-sm mb-2">\u26A0\uFE0F Safety Tips</h4>
                 <ul class="text-xs text-amber-700 space-y-1">
-                  <li>• Meet in a public place</li>
-                  <li>• Don't pay in advance</li>
-                  <li>• Inspect item before paying</li>
-                  <li>• Use BazaarPK escrow for safety</li>
+                  <li>\u2022 Meet in a public place</li>
+                  <li>\u2022 Don't pay in advance</li>
+                  <li>\u2022 Inspect item before paying</li>
+                  <li>\u2022 Report suspicious sellers immediately</li>
                 </ul>
               </div>
             </div>
           </div>\`;
-      } catch(e) {
-        container.innerHTML = '<div class="text-center py-20"><p class="text-5xl mb-3">⚠️</p><p class="text-gray-500">Error loading listing</p></div>';
-      }
-    }
-    function showContact() {
-      document.getElementById('contactSection').innerHTML = '<div class="bg-green-50 border border-green-200 rounded-xl p-4 text-center"><p class="text-sm text-gray-600 mb-1">Contact Seller</p><p class="text-xl font-bold text-green-700">+92-XXX-XXXXXXX</p><p class="text-xs text-gray-500 mt-1">Mention BazaarPK when you call</p></div>';
-    }
-    function sendMessage() {
-      const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
-      if (!user) { window.location.href = '/login?redirect=/listings/${id}'; return; }
-      alert('Message feature coming soon!');
-    }
-    loadListing();
+      } catch (e) { }
+    })();
     </script>
-  `))
+  `), 404)
 })
 
-// ─── LOGIN PAGE ───────────────────────────────────────────────────────────────
 app.get('/login', (c) => {
   return c.html(baseHtml('Sign In', `
     ${navHtml()}
@@ -2827,7 +3098,7 @@ app.get('/register', (c) => {
             <span class="text-2xl font-bold">Bazaar<span class="text-green-600">PK</span></span>
           </div>
           <h1 class="text-2xl font-bold text-gray-900">Create your account</h1>
-          <p class="text-gray-500 text-sm mt-1">Join Pakistan's safest marketplace</p>
+          <p class="text-gray-500 text-sm mt-1">Join BazaarPK today</p>
         </div>
         <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-8">
           <div id="errorMsg" class="hidden bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3 mb-5"></div>
@@ -3771,7 +4042,7 @@ app.get('/about', (c) => {
 
     <section class="bg-gradient-to-br from-green-600 to-emerald-800 text-white py-16 px-4 text-center">
       <h1 class="text-4xl font-extrabold mb-3">About BazaarPK</h1>
-      <p class="text-green-100 text-lg max-w-xl mx-auto">Pakistan's safest, most trusted online marketplace — built for Pakistanis, by Pakistanis.</p>
+      <p class="text-green-100 text-lg max-w-xl mx-auto">Pakistan's online marketplace — built for Pakistanis, by Pakistanis.</p>
     </section>
 
     <section class="py-16 px-4">
@@ -3785,7 +4056,7 @@ app.get('/about', (c) => {
 
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
           ${[
-            ['🛡️', 'Trust & Safety', 'CNIC-verified sellers, fraud detection & buyer protection'],
+            ['🛡️', 'Trust & Safety', 'Manually reviewed listings & AI fraud detection'],
             ['🆓', 'Free to Post', '4 free ads per category per month, always'],
             ['🌍', 'Pakistan-Wide', 'All major cities — Karachi, Lahore, Islamabad & more'],
             ['⭐', 'Seller Reviews', 'Transparent ratings so you know who you\'re dealing with'],
@@ -5046,13 +5317,13 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
             </td>
             <td class="px-4 py-3">
               <div class="flex flex-col gap-1">
-                \${u.cnic_verified ? '<span class="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full">✅ CNIC</span>' : '<span class="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded-full">⏳ Unverified</span>'}
+                \${u.cnic_verified ? '<span class="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full">✅ Verified</span>' : '<span class="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded-full">⏳ Unverified</span>'}
                 \${u.is_admin ? '<span class="text-xs bg-red-100 text-red-600 px-1.5 py-0.5 rounded-full mt-0.5">👑 Admin</span>' : ''}
               </div>
             </td>
             <td class="px-4 py-3">
               <div class="flex gap-1">
-                <button onclick="toggleVerify(\${u.id}, \${u.cnic_verified})" class="border text-xs px-2 py-1 rounded-lg \${u.cnic_verified?'border-gray-200 text-gray-500 hover:bg-gray-50':'border-green-200 text-green-600 hover:bg-green-50'}" title="\${u.cnic_verified?'Remove verification':'Verify CNIC'}">\${u.cnic_verified?'Unverify':'✅ Verify'}</button>
+                <button onclick="toggleVerify(\${u.id}, \${u.cnic_verified})" class="border text-xs px-2 py-1 rounded-lg \${u.cnic_verified?'border-gray-200 text-gray-500 hover:bg-gray-50':'border-green-200 text-green-600 hover:bg-green-50'}" title="\${u.cnic_verified?'Remove verification':'Verify seller'}">\${u.cnic_verified?'Unverify':'✅ Verify'}</button>
               </div>
             </td>
           </tr>\`).join('') + '</tbody></table></div>';
@@ -5422,7 +5693,7 @@ app.get('/privacy', (c) => {
             <ul class="list-disc list-inside space-y-1 text-gray-600">
               <li>To create and manage your account</li>
               <li>To display your listings to potential buyers</li>
-              <li>To verify your identity (CNIC verification)</li>
+              <li>To verify your identity when needed</li>
               <li>To detect and prevent fraud and spam</li>
               <li>To send important service notifications</li>
               <li>To improve the platform based on usage patterns</li>
@@ -5433,14 +5704,14 @@ app.get('/privacy', (c) => {
             <h2 class="text-lg font-bold text-gray-900 mb-2">3. Data Sharing</h2>
             <p>We do <strong>not</strong> sell your personal data to third parties. We may share limited information with:</p>
             <ul class="list-disc list-inside mt-2 space-y-1 text-gray-600">
-              <li>Cloudflare (our hosting provider) for infrastructure and security</li>
+              <li>Our hosting and infrastructure providers, for security and service delivery</li>
               <li>Law enforcement agencies when legally required</li>
             </ul>
           </section>
 
           <section>
             <h2 class="text-lg font-bold text-gray-900 mb-2">4. Data Security</h2>
-            <p>Your data is protected using 256-bit SSL encryption. Passwords are stored as salted hashes — never in plain text. Access to user data is restricted to authorised administrators only.</p>
+            <p>Your data is encrypted in transit via HTTPS/TLS. Passwords are stored as salted hashes — never in plain text. Access to user data is restricted to authorised administrators only.</p>
           </section>
 
           <section>
@@ -5516,7 +5787,7 @@ app.get('/terms', (c) => {
 
           <section>
             <h2 class="text-lg font-bold text-gray-900 mb-2">5. Transactions</h2>
-            <p>BazaarPK.com is a listing platform only. We are not party to any transaction between buyers and sellers. We strongly recommend using our escrow service for added protection. We are not liable for losses arising from private transactions.</p>
+            <p>BazaarPK.com is a listing platform only. We are not party to any transaction between buyers and sellers. We strongly recommend meeting in person, inspecting items before paying, and following the guidance on our <a href="/safety" class="text-green-600 hover:underline">Safety Tips</a> page. We are not liable for losses arising from private transactions.</p>
           </section>
 
           <section>
@@ -5556,8 +5827,8 @@ app.get('/safety', (c) => {
             <ul class="space-y-2 text-sm text-blue-700">
               <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Always view the item in person before paying</li>
               <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Meet in a public, well-lit location (e.g. a busy café or shopping mall)</li>
-              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Use our escrow service for high-value items</li>
-              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Verify the seller's CNIC badge before sending any payment</li>
+              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> For high-value items, bring a friend and meet in a busy, public place</li>
+              <li class="flex items-start gap-2"><span class="text-blue-500 font-bold mt-0.5">✓</span> Check the seller's verified badge and rating before sending any payment</li>
               <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Never pay in advance for something you haven't seen</li>
               <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Never send money via Western Union, Easypaisa to strangers without verification</li>
               <li class="flex items-start gap-2"><span class="text-red-500 font-bold mt-0.5">✗</span> Ignore deals that seem too good to be true — they usually are</li>
@@ -5581,7 +5852,7 @@ app.get('/safety', (c) => {
             <ul class="space-y-2 text-sm text-orange-700">
               <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Advance payment scam:</strong> Buyer/seller asks for money before the deal is complete</li>
               <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Overpayment scam:</strong> Sends more than agreed and asks for a refund</li>
-              <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Fake escrow:</strong> Someone claiming to be BazaarPK asking for fees — we never do this</li>
+              <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Fake safety fees:</strong> Someone claiming to be BazaarPK asking for a payment or deposit — we never do this</li>
               <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Counterfeit goods:</strong> Items claimed to be brand-name but are fake</li>
               <li class="flex items-start gap-2"><span class="font-bold mt-0.5">⚠️</span> <strong>Phishing:</strong> Fake emails or SMS claiming to be BazaarPK — always check the URL</li>
             </ul>
@@ -5709,24 +5980,85 @@ Sitemap: https://bazaarpk.com/sitemap.xml
   })
 })
 
-// ─── 404 HANDLER ─────────────────────────────────────────────────────────────
-app.notFound((c) => {
-  return c.html(baseHtml('Page Not Found', `
+// ─── ERROR & 404 HANDLING ────────────────────────────────────────────────────
+const notFoundPageHtml = () => baseHtml('Page Not Found', `
+  ${navHtml()}
+  <div class="min-h-screen flex items-center justify-center px-4">
+    <div class="text-center">
+      <div class="text-8xl mb-5">\u{1F615}</div>
+      <h1 class="text-4xl font-extrabold text-gray-900 mb-2">404</h1>
+      <p class="text-xl text-gray-600 mb-2">Page Not Found</p>
+      <p class="text-gray-400 mb-7 text-sm">The page you're looking for doesn't exist or has been moved.</p>
+      <div class="flex gap-3 justify-center">
+        <a href="/" class="bg-green-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-green-700 transition-colors">Go Home</a>
+        <a href="/listings" class="border border-gray-200 text-gray-700 font-medium px-6 py-3 rounded-xl hover:bg-gray-50 transition-colors">Browse Ads</a>
+      </div>
+    </div>
+  </div>
+  ${footerHtml}
+`)
+
+app.onError((err, c) => {
+  console.error('Unhandled error on', c.req.path, '-', err.message, err.stack)
+  return c.html(baseHtml('Something Went Wrong', `
     ${navHtml()}
     <div class="min-h-screen flex items-center justify-center px-4">
       <div class="text-center">
-        <div class="text-8xl mb-5">😕</div>
-        <h1 class="text-4xl font-extrabold text-gray-900 mb-2">404</h1>
-        <p class="text-xl text-gray-600 mb-2">Page Not Found</p>
-        <p class="text-gray-400 mb-7 text-sm">The page you're looking for doesn't exist or has been moved.</p>
-        <div class="flex gap-3 justify-center">
-          <a href="/" class="bg-green-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-green-700 transition-colors">Go Home</a>
-          <a href="/listings" class="border border-gray-200 text-gray-700 font-medium px-6 py-3 rounded-xl hover:bg-gray-50 transition-colors">Browse Ads</a>
-        </div>
+        <div class="text-8xl mb-5">\u26A0\uFE0F</div>
+        <h1 class="text-4xl font-extrabold text-gray-900 mb-2">500</h1>
+        <p class="text-xl text-gray-600 mb-2">Something went wrong</p>
+        <p class="text-gray-400 mb-7 text-sm">An unexpected error occurred. Please try again.</p>
+        <a href="/" class="bg-green-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-green-700 transition-colors">Go Home</a>
       </div>
     </div>
     ${footerHtml}
-  `), 404)
+  `), 500)
 })
+
+// Old WordPress-era URLs: respond 410 Gone so search engines drop them quickly.
+const WP_LEGACY_PATTERNS = [
+  /^\/\d{4}\/\d{2}(\/|$)/,
+  /^\/author\//,
+  /^\/wp-admin(\/|$)/,
+  /^\/wp-content(\/|$)/,
+  /^\/wp-includes(\/|$)/,
+  /^\/wp-login\.php$/,
+  /^\/wp-json(\/|$)/,
+  /^\/xmlrpc\.php$/,
+  /^\/feed(\/|$)/,
+  /^\/comments\/feed(\/|$)/,
+  /^\/tag\//,
+  /^\/category\//,
+]
+
+// Catch-all — MUST stay the last route. Ensures every request matches a route,
+// because the @hono/vite-cloudflare-pages wrapper copies `app.notFoundHandler`,
+// which no longer exists publicly in hono >= 4.8, leaving the wrapper's 404
+// handler undefined and crashing any unmatched request with a 500.
+app.all('*', (c) => {
+  const path = c.req.path
+  if (path.startsWith('/api/')) return c.json({ error: 'Not found' }, 404)
+  if (WP_LEGACY_PATTERNS.some((re) => re.test(path))) {
+    return c.html(baseHtml('Page Removed', `
+      ${navHtml()}
+      <div class="min-h-screen flex items-center justify-center px-4">
+        <div class="text-center">
+          <div class="text-8xl mb-5">\u{1F5D1}\uFE0F</div>
+          <h1 class="text-4xl font-extrabold text-gray-900 mb-2">410</h1>
+          <p class="text-xl text-gray-600 mb-2">This page has been permanently removed</p>
+          <p class="text-gray-400 mb-7 text-sm">BazaarPK has moved to a new platform. This old page no longer exists.</p>
+          <div class="flex gap-3 justify-center">
+            <a href="/" class="bg-green-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-green-700 transition-colors">Go Home</a>
+            <a href="/listings" class="border border-gray-200 text-gray-700 font-medium px-6 py-3 rounded-xl hover:bg-gray-50 transition-colors">Browse Ads</a>
+          </div>
+        </div>
+      </div>
+      ${footerHtml}
+    `), 410)
+  }
+  return c.html(notFoundPageHtml(), 404)
+})
+
+app.notFound((c) => c.html(notFoundPageHtml(), 404))
 
 export default app
