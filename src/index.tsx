@@ -209,7 +209,18 @@ async function queryListings(DB: any, opts: {
   const offset = (page - 1) * limit
   const sort = opts.sort || 'newest'
 
-  let where = "WHERE l.status = 'active' AND l.photo_status = 'approved'"
+  // Auto-expire listings past their expiry date
+  // This runs lazily on each browse request — efficient enough for current scale
+  try {
+    const { DB } = c.env as any
+    if (DB) {
+      await DB.prepare(`
+        UPDATE listings SET status='expired', updated_at=CURRENT_TIMESTAMP
+        WHERE status='active' AND expires_at IS NOT NULL AND expires_at < datetime('now')
+      `).run()
+    }
+  } catch(_) {}
+  let where = "WHERE l.status = 'active' AND l.photo_status = 'approved' AND (l.expires_at IS NULL OR l.expires_at > datetime('now'))"
   const params: any[] = []
 
   if (opts.category && opts.category !== 'all' && opts.category !== '') { where += ' AND l.category = ?'; params.push(opts.category) }
@@ -795,7 +806,7 @@ app.get('/api/listings/featured', async (c) => {
              (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified, u.id as seller_id
       FROM listings l
       JOIN users u ON l.user_id = u.id
-      WHERE l.status = 'active' AND l.photo_status = 'approved' AND l.featured = 1
+      WHERE l.status = 'active' AND l.photo_status = 'approved' AND (l.expires_at IS NULL OR l.expires_at > datetime('now')) AND l.featured = 1
       ORDER BY l.created_at DESC
       LIMIT 6
     `).all()
@@ -1303,7 +1314,7 @@ app.get('/api/users/:id', async (c) => {
     if (isNaN(id)) return c.json({ error: 'Invalid user ID' }, 400)
 
     const user = await DB.prepare(`
-      SELECT id, (first_name || ' ' || last_name) as name, city, avatar_url as avatar, cnic_verified, created_at
+      SELECT id, first_name, last_name, (first_name || ' ' || last_name) as name, email, phone, city, avatar_url as avatar, cnic_verified, created_at
       FROM users WHERE id = ?
     `).bind(id).first()
 
@@ -1314,6 +1325,54 @@ app.get('/api/users/:id', async (c) => {
   }
 })
 
+// PUT /api/users/profile — update own profile (name, phone, city only)
+app.put('/api/users/profile', async (c) => {
+  try {
+    const { DB } = c.env
+    const auth = c.req.header('Authorization')
+    const token = auth?.replace('Bearer ', '').trim()
+    if (!token) return c.json({ error: 'Unauthorized' }, 401)
+    const session = await DB.prepare(`SELECT user_id FROM sessions WHERE token=? AND expires_at > datetime('now')`).bind(token).first<any>()
+    if (!session) return c.json({ error: 'Session expired' }, 401)
+    const { first_name, last_name, phone, city } = await c.req.json()
+    if (!first_name || !first_name.trim()) return c.json({ error: 'Name is required' }, 400)
+    await DB.prepare(`
+      UPDATE users SET first_name=?, last_name=?, phone=?, city=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
+    `).bind(sanitize(first_name), sanitize(last_name || ''), sanitize(phone || ''), sanitize(city || ''), session.user_id).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// POST /api/users/change-password
+app.post('/api/users/change-password', async (c) => {
+  try {
+    const { DB } = c.env
+    const auth = c.req.header('Authorization')
+    const token = auth?.replace('Bearer ', '').trim()
+    if (!token) return c.json({ error: 'Unauthorized' }, 401)
+    const session = await DB.prepare(`SELECT user_id FROM sessions WHERE token=? AND expires_at > datetime('now')`).bind(token).first<any>()
+    if (!session) return c.json({ error: 'Session expired' }, 401)
+    const { current_password, new_password } = await c.req.json()
+    if (!current_password || !new_password) return c.json({ error: 'Both fields required' }, 400)
+    if (new_password.length < 8) return c.json({ error: 'New password must be at least 8 characters' }, 400)
+    if (!/[A-Z]/.test(new_password)) return c.json({ error: 'New password must contain at least one capital letter' }, 400)
+    if (!/[0-9]/.test(new_password)) return c.json({ error: 'New password must contain at least one number' }, 400)
+    const currentHash = await hashPassword(current_password)
+    const user = await DB.prepare(`SELECT id, password_hash FROM users WHERE id=?`).bind(session.user_id).first<any>()
+    if (!user || user.password_hash !== currentHash) return c.json({ error: 'Current password is incorrect' }, 400)
+    const newHash = await hashPassword(new_password)
+    await DB.prepare(`UPDATE users SET password_hash=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(newHash, session.user_id).run()
+    // Revoke all sessions so user must log in again
+    await DB.prepare(`DELETE FROM sessions WHERE user_id=?`).bind(session.user_id).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// GET /api/users/:id/listings
 app.get('/api/users/:id/listings', async (c) => {
   try {
     const { DB } = c.env
@@ -1321,7 +1380,7 @@ app.get('/api/users/:id/listings', async (c) => {
     if (isNaN(id)) return c.json({ error: 'Invalid user ID' }, 400)
 
     const rows = await DB.prepare(`
-      SELECT id, title, price, category, city, condition, photos, views, saves, created_at, status
+      SELECT id, title, price, category, city, condition, photos, views, saves, created_at, status, photo_status, expires_at, repost_count
       FROM listings WHERE user_id = ? ORDER BY created_at DESC
     `).bind(id).all()
 
@@ -1589,10 +1648,13 @@ const navHtml = (activePage = '') => `
 
       <span class="hidden sm:inline text-white/30">|</span>
 
-      <!-- SIGN IN BUTTON -->
+      <!-- SIGN IN / USER BUTTON -->
       <button id="topSignInBtn" class="flex items-center gap-1.5 text-white/90 hover:text-orange-300 transition-colors px-2 py-1 rounded hover:bg-white/10">
         <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-8 8a8 8 0 1116 0H2z"/></svg>
         <span id="topSignInLabel">Sign In</span>
+      </button>
+      <button id="topSignOutBtn" style="display:none;" onclick="navSignOut()" class="flex items-center gap-1.5 text-white/70 hover:text-red-300 transition-colors px-2 py-1 rounded hover:bg-white/10 text-xs">
+        🚪 Sign Out
       </button>
 
     </div>
@@ -1747,10 +1809,20 @@ const navHtml = (activePage = '') => `
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>
           <span class="text-xs mt-0.5">Help</span>
         </button>
-        <button id="userMenuBtn" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-orange-500 hover:bg-gray-50 transition-colors">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
-          <span class="text-xs mt-0.5" id="navUserLabel">Sign In</span>
-        </button>
+        <div class="relative" id="userMenuWrap">
+          <button id="userMenuBtn" class="flex flex-col items-center px-3 py-1.5 rounded-lg text-gray-600 hover:text-orange-500 hover:bg-gray-50 transition-colors">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+            <span class="text-xs mt-0.5" id="navUserLabel">Sign In</span>
+          </button>
+          <div id="userMenuPanel" style="display:none;position:absolute;top:calc(100% + 8px);right:0;width:180px;background:white;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,0.18);border:1px solid #e5e7eb;z-index:999;overflow:hidden;">
+            <a href="/dashboard" style="display:flex;align-items:center;gap:10px;padding:12px 16px;text-decoration:none;color:#374151;font-size:13px;font-weight:500;border-bottom:1px solid #f3f4f6;" onmouseover="this.style.background='#f0fdf4'" onmouseout="this.style.background='none'">
+              <span>📋</span> My Ads
+            </a>
+            <button id="navSignOutBtn" onclick="navSignOut()" style="width:100%;display:flex;align-items:center;gap:10px;padding:12px 16px;border:none;background:none;color:#dc2626;font-size:13px;font-weight:500;cursor:pointer;text-align:left;" onmouseover="this.style.background='#fef2f2'" onmouseout="this.style.background='none'">
+              <span>🚪</span> Sign Out
+            </button>
+          </div>
+        </div>
       </div>
       <!-- Post Ad CTA -->
       <a href="/post-ad" style="background:linear-gradient(135deg,#f97316,#ea580c);box-shadow:0 4px 12px rgba(234,88,12,0.35);" class="flex-shrink-0 flex items-center gap-1.5 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-all hover:opacity-90 hover:shadow-lg">
@@ -1763,19 +1835,45 @@ const navHtml = (activePage = '') => `
 <script>
 (function(){
   const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
+  const token = localStorage.getItem('bazaarpk_token');
   const btn = document.getElementById('userMenuBtn');
   const label = document.getElementById('navUserLabel');
+  const panel = document.getElementById('userMenuPanel');
   const topBtn = document.getElementById('topSignInBtn');
   const topLabel = document.getElementById('topSignInLabel');
-  if (user && btn && label) {
-    label.textContent = user.name.split(' ')[0];
-    btn.onclick = () => window.location.href = '/dashboard';
-    if (topLabel) topLabel.textContent = user.name.split(' ')[0];
+
+  window.navSignOut = function() {
+    if (token) fetch('/api/auth/logout', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token } });
+    localStorage.removeItem('bazaarpk_token');
+    localStorage.removeItem('bazaarpk_user');
+    document.cookie = 'user_token=; path=/; max-age=0';
+    window.location.href = '/';
+  };
+
+  if (user && token) {
+    const firstName = (user.name && user.name.trim()) ? user.name.split(' ')[0] : (user.email ? user.email.split('@')[0] : 'Account');
+    if (label) label.textContent = firstName;
+    if (topLabel) topLabel.textContent = firstName;
     if (topBtn) topBtn.onclick = () => window.location.href = '/dashboard';
+    const topSignOut = document.getElementById('topSignOutBtn');
+    if (topSignOut) topSignOut.style.display = 'flex';
+    if (btn && panel) {
+      btn.onclick = function(e) {
+        e.stopPropagation();
+        panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
+      };
+    }
   } else {
+    if (panel) panel.style.display = 'none';
     if (btn) btn.onclick = () => window.location.href = '/login';
     if (topBtn) topBtn.onclick = () => window.location.href = '/login';
   }
+
+  // Close user menu when clicking outside
+  document.addEventListener('click', function(e) {
+    var wrap = document.getElementById('userMenuWrap');
+    if (wrap && !wrap.contains(e.target) && panel) panel.style.display = 'none';
+  });
 })();
 </script>`
 
@@ -1963,7 +2061,7 @@ ${body}
   function escHtml(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function setChips(arr) {
     var el = document.getElementById('chatChips');
-    el.innerHTML = arr.map(function(c){ return '<button onclick="chipClick(this)" style="background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;font-size:11px;font-weight:600;padding:5px 10px;border-radius:20px;cursor:pointer;font-family:inherit;" onmouseover="this.style.background=\'#dcfce7\'" onmouseout="this.style.background=\'#f0fdf4\'">' + escHtml(c) + '</button>'; }).join('');
+    el.innerHTML = arr.map(function(c){ return '<button onclick="chipClick(this)" style="background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;font-size:11px;font-weight:600;padding:5px 10px;border-radius:20px;cursor:pointer;font-family:inherit;">' + escHtml(c) + '</button>'; }).join('');
   }
   window.chipClick = function(btn) {
     var txt = btn.textContent;
@@ -2106,7 +2204,7 @@ app.get('/', async (c) => {
              l.condition, l.photos, l.views, l.saves, l.featured, l.created_at,
              (u.first_name || ' ' || u.last_name) as seller_name, u.cnic_verified as seller_verified
       FROM listings l JOIN users u ON l.user_id = u.id
-      WHERE l.status = 'active' AND l.photo_status = 'approved'
+      WHERE l.status = 'active' AND l.photo_status = 'approved' AND (l.expires_at IS NULL OR l.expires_at > datetime('now'))
       ORDER BY l.featured DESC, l.created_at DESC LIMIT 6
     `).all()
     latestListings = (rows.results || []).map((r: any) => ({
@@ -3037,8 +3135,14 @@ app.get('/login', (c) => {
               <input type="email" id="email" required class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 focus:border-transparent outline-none" placeholder="you@example.com">
             </div>
             <div>
-              <label class="block text-sm font-semibold text-gray-700 mb-1.5">Password</label>
-              <input type="password" id="password" required class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder="••••••••">
+              <div class="flex justify-between items-center mb-1.5">
+                <label class="text-sm font-semibold text-gray-700">Password</label>
+                <a href="/forgot-password" class="text-xs text-green-600 hover:underline">Forgot password?</a>
+              </div>
+              <div class="relative">
+                <input type="password" id="password" required class="w-full border border-gray-200 rounded-xl px-4 py-3 pr-11 text-sm focus:ring-2 focus:ring-green-500 outline-none" placeholder="••••••••">
+                <button type="button" onclick="var i=document.getElementById('password');i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'👁':'🙈'" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">👁</button>
+              </div>
             </div>
             <button type="submit" id="submitBtn" class="w-full bg-green-600 text-white font-bold py-3 rounded-xl hover:bg-green-700 transition-colors mt-2">Sign In</button>
           </form>
@@ -3070,6 +3174,7 @@ app.get('/login', (c) => {
         if (!res.ok) throw new Error(data.error || 'Login failed');
         localStorage.setItem('bazaarpk_token', data.token);
         localStorage.setItem('bazaarpk_user', JSON.stringify(data.user));
+        document.cookie = 'user_token=' + data.token + '; path=/; max-age=604800; SameSite=Strict';
         const redirect = new URLSearchParams(window.location.search).get('redirect') || '/dashboard';
         window.location.href = redirect;
       } catch(err) {
@@ -3085,6 +3190,137 @@ app.get('/login', (c) => {
 })
 
 // ─── REGISTER PAGE ────────────────────────────────────────────────────────────
+// ─── FORGOT PASSWORD ──────────────────────────────────────────────────────────
+app.get('/forgot-password', (c) => {
+  return c.html(baseHtml('Forgot Password', `
+    ${navHtml()}
+    <div class="min-h-[70vh] flex items-center justify-center px-4 py-12">
+      <div class="w-full max-w-md">
+        <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
+          <div class="text-center mb-6">
+            <div class="text-5xl mb-3">🔑</div>
+            <h1 class="text-2xl font-extrabold text-gray-900">Forgot Password?</h1>
+            <p class="text-gray-500 text-sm mt-1">Enter your email and we'll send a reset code</p>
+          </div>
+          <div id="stepRequest">
+            <div class="space-y-4">
+              <input type="email" id="fpEmail" placeholder="Your registered email" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+              <div id="fpMsg1" class="text-sm hidden"></div>
+              <button onclick="sendResetCode()" class="w-full bg-green-600 text-white font-bold py-3 rounded-xl hover:bg-green-700 transition-colors">Send Reset Code</button>
+            </div>
+          </div>
+          <div id="stepReset" class="hidden">
+            <div class="space-y-4">
+              <p class="text-sm text-gray-500 text-center">Enter the 6-digit code sent to your email</p>
+              <input type="text" id="fpCode" placeholder="6-digit code" maxlength="6" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm text-center text-lg tracking-widest focus:ring-2 focus:ring-green-500 outline-none">
+              <div class="relative">
+                <input type="password" id="fpNewPw" placeholder="New password (min 8 chars)" class="w-full border border-gray-200 rounded-xl px-4 py-3 pr-11 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                <button type="button" onclick="var i=document.getElementById('fpNewPw');i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'👁':'🙈'" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">👁</button>
+              </div>
+              <div class="relative">
+                <input type="password" id="fpConfirmPw" placeholder="Confirm new password" class="w-full border border-gray-200 rounded-xl px-4 py-3 pr-11 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                <button type="button" onclick="var i=document.getElementById('fpConfirmPw');i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'👁':'🙈'" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">👁</button>
+              </div>
+              <div id="fpMsg2" class="text-sm hidden"></div>
+              <button onclick="resetPassword()" class="w-full bg-green-600 text-white font-bold py-3 rounded-xl hover:bg-green-700 transition-colors">Reset Password</button>
+              <button onclick="sendResetCode()" class="w-full text-sm text-gray-500 hover:text-green-600">Resend code</button>
+            </div>
+          </div>
+          <p class="text-center text-sm text-gray-500 mt-5">Remember it? <a href="/login" class="text-green-600 font-semibold hover:underline">Sign In</a></p>
+        </div>
+      </div>
+    </div>
+    ${footerHtml}
+    <script>
+    let _fpEmail = '';
+    async function sendResetCode() {
+      const email = document.getElementById('fpEmail') ? document.getElementById('fpEmail').value.trim() : _fpEmail;
+      const msg = document.getElementById('fpMsg1');
+      if (!email) { if(msg){msg.textContent='Please enter your email';msg.className='text-sm text-red-500';msg.classList.remove('hidden');} return; }
+      _fpEmail = email;
+      try {
+        const res = await fetch('/api/auth/forgot-password', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ email })
+        });
+        const d = await res.json();
+        if (res.ok) {
+          document.getElementById('stepRequest').classList.add('hidden');
+          document.getElementById('stepReset').classList.remove('hidden');
+        } else {
+          if(msg){msg.textContent = '❌ ' + (d.error || 'Failed'); msg.className='text-sm text-red-500'; msg.classList.remove('hidden');}
+        }
+      } catch(e) { if(msg){msg.textContent='❌ Network error';msg.className='text-sm text-red-500';msg.classList.remove('hidden');} }
+    }
+    async function resetPassword() {
+      const code = document.getElementById('fpCode').value.trim();
+      const newPw = document.getElementById('fpNewPw').value;
+      const confirm = document.getElementById('fpConfirmPw').value;
+      const msg = document.getElementById('fpMsg2');
+      if (!code || !newPw || !confirm) { msg.textContent='All fields required'; msg.className='text-sm text-red-500'; msg.classList.remove('hidden'); return; }
+      if (newPw !== confirm) { msg.textContent='Passwords do not match'; msg.className='text-sm text-red-500'; msg.classList.remove('hidden'); return; }
+      if (newPw.length < 8) { msg.textContent='Password must be at least 8 characters'; msg.className='text-sm text-red-500'; msg.classList.remove('hidden'); return; }
+      try {
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ email: _fpEmail, code, new_password: newPw })
+        });
+        const d = await res.json();
+        if (res.ok) {
+          msg.textContent='✅ Password reset! Redirecting to login...';
+          msg.className='text-sm text-green-600'; msg.classList.remove('hidden');
+          setTimeout(() => window.location.href = '/login', 2000);
+        } else {
+          msg.textContent = '❌ ' + (d.error || 'Failed'); msg.className='text-sm text-red-500'; msg.classList.remove('hidden');
+        }
+      } catch(e) { msg.textContent='❌ Network error'; msg.className='text-sm text-red-500'; msg.classList.remove('hidden'); }
+    }
+    </script>
+  `))
+})
+
+// POST /api/auth/forgot-password — send OTP reset code
+app.post('/api/auth/forgot-password', async (c) => {
+  try {
+    const { DB } = c.env
+    const { email } = await c.req.json()
+    if (!email) return c.json({ error: 'Email required' }, 400)
+    const user = await DB.prepare(`SELECT id, email FROM users WHERE email=? AND is_active=1`).bind(email.toLowerCase().trim()).first<any>()
+    // Always return success to prevent email enumeration
+    if (user) {
+      const code = Math.floor(100000 + Math.random() * 900000).toString()
+      const expiry = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+      await DB.prepare(`UPDATE otp_codes SET used=1 WHERE email=? AND purpose='pw_reset'`).bind(user.email).run()
+      await DB.prepare(`INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, 'pw_reset', ?)`).bind(user.email, code, expiry).run()
+      await sendOtpEmail(user.email, code, 'pw_reset', c.env)
+    }
+    return c.json({ success: true, message: 'If this email is registered, a reset code has been sent.' })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
+// POST /api/auth/reset-password — verify OTP and set new password
+app.post('/api/auth/reset-password', async (c) => {
+  try {
+    const { DB } = c.env
+    const { email, code, new_password } = await c.req.json()
+    if (!email || !code || !new_password) return c.json({ error: 'All fields required' }, 400)
+    if (new_password.length < 8) return c.json({ error: 'Password must be at least 8 characters' }, 400)
+    const otp = await DB.prepare(`
+      SELECT id FROM otp_codes WHERE email=? AND code=? AND purpose='pw_reset' AND used=0 AND expires_at > datetime('now')
+    `).bind(email.toLowerCase().trim(), code).first<any>()
+    if (!otp) return c.json({ error: 'Invalid or expired code. Please request a new one.' }, 400)
+    const newHash = await hashPassword(new_password)
+    await DB.prepare(`UPDATE users SET password_hash=?, updated_at=CURRENT_TIMESTAMP WHERE email=?`).bind(newHash, email.toLowerCase().trim()).run()
+    await DB.prepare(`UPDATE otp_codes SET used=1 WHERE email=? AND purpose='pw_reset'`).bind(email.toLowerCase().trim()).run()
+    await DB.prepare(`DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE email=?)`).bind(email.toLowerCase().trim()).run()
+    return c.json({ success: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
 app.get('/register', (c) => {
   return c.html(baseHtml('Create Account', `
     ${navHtml()}
@@ -3917,16 +4153,11 @@ app.get('/dashboard', (c) => {
   return c.html(baseHtml('My Dashboard', `
     ${navHtml()}
     <div class="max-w-5xl mx-auto px-4 py-8">
-      <div id="authGate" class="hidden text-center py-20">
-        <p class="text-5xl mb-4">🔒</p>
-        <h2 class="text-xl font-bold text-gray-900 mb-2">Sign in to view your dashboard</h2>
-        <a href="/login?redirect=/dashboard" class="inline-block mt-3 bg-green-600 text-white font-semibold px-6 py-3 rounded-xl hover:bg-green-700">Sign In</a>
-      </div>
-      <div id="dashboardContent" class="hidden">
+      <div id="dashboardContent">
         <div class="flex items-center justify-between mb-7">
           <div>
             <h1 class="text-2xl font-bold text-gray-900">My Dashboard</h1>
-            <p id="welcomeMsg" class="text-gray-500 text-sm mt-0.5"></p>
+            <p id="welcomeMsg" class="text-gray-500 text-sm mt-0.5">Loading...</p>
           </div>
           <div class="flex gap-3">
             <a href="/post-ad" class="bg-green-600 text-white font-semibold px-5 py-2.5 rounded-xl hover:bg-green-700 transition-colors text-sm">+ Post New Ad</a>
@@ -3955,7 +4186,7 @@ app.get('/dashboard', (c) => {
         </div>
 
         <!-- My Ads -->
-        <div class="bg-white rounded-xl border border-gray-100 p-5">
+        <div class="bg-white rounded-xl border border-gray-100 p-5 mb-6">
           <h2 class="font-bold text-gray-900 mb-4">My Listings</h2>
           <div id="myListings">
             <div class="flex items-center justify-center py-8">
@@ -3963,41 +4194,253 @@ app.get('/dashboard', (c) => {
             </div>
           </div>
         </div>
+
+        <!-- Profile & Password -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+
+          <!-- Edit Profile -->
+          <div class="bg-white rounded-xl border border-gray-100 p-5">
+            <h2 class="font-bold text-gray-900 mb-4">✏️ Edit Profile</h2>
+            <div class="space-y-3">
+              <div>
+                <label class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Full Name</label>
+                <input id="profileName" type="text" value="" id="profileNameVal" autocomplete="off" class="w-full mt-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+              </div>
+              <div>
+                <label class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Email Address</label>
+                <input type="text" id="profileEmailVal" value="" autocomplete="off" class="w-full mt-1 border border-gray-100 rounded-lg px-3 py-2 text-sm bg-gray-50 text-gray-400 cursor-not-allowed" disabled readonly>
+                <p class="text-xs text-gray-400 mt-1">Email cannot be changed — it is your login username</p>
+              </div>
+              <div>
+                <label class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Phone Number</label>
+                <input id="profilePhone" type="tel" value="" placeholder="e.g. 03001234567" autocomplete="off" class="w-full mt-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+              </div>
+              <div>
+                <label class="text-xs font-semibold text-gray-500 uppercase tracking-wide">City</label>
+                <select id="profileCity" class="w-full mt-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  ${['Karachi','Lahore','Islamabad','Rawalpindi','Faisalabad','Multan','Peshawar','Quetta','Sialkot','Gujranwala','Hyderabad','Other'].map(c => '<option value="' + c + '">' + c + '</option>').join('')}
+                </select>
+              </div>
+              <div id="profileMsg" class="text-xs hidden"></div>
+              <button onclick="saveProfile()" class="w-full bg-green-600 text-white font-semibold py-2.5 rounded-xl hover:bg-green-700 transition-colors text-sm">Save Changes</button>
+            </div>
+          </div>
+
+          <!-- Change Password -->
+          <div class="bg-white rounded-xl border border-gray-100 p-5">
+            <h2 class="font-bold text-gray-900 mb-4">🔒 Change Password</h2>
+            <div class="space-y-3">
+              <!-- Hidden email field for Google Password Manager -->
+              <input type="email" autocomplete="username" value="" style="display:none" id="pwEmailHidden" readonly>
+              <div>
+                <label class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Current Password</label>
+                <div class="relative mt-1">
+                  <input id="pwCurrent" type="password" autocomplete="current-password" class="w-full border border-gray-200 rounded-lg px-3 py-2 pr-10 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <button type="button" onclick="togglePw('pwCurrent',this)" class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-lg">👁</button>
+                </div>
+              </div>
+              <div>
+                <label class="text-xs font-semibold text-gray-500 uppercase tracking-wide">New Password</label>
+                <div class="relative mt-1">
+                  <input id="pwNew" type="password" autocomplete="new-password" class="w-full border border-gray-200 rounded-lg px-3 py-2 pr-10 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <button type="button" onclick="togglePw('pwNew',this)" class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-lg">👁</button>
+                </div>
+              </div>
+              <div>
+                <label class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Confirm New Password</label>
+                <div class="relative mt-1">
+                  <input id="pwConfirm" type="password" autocomplete="new-password" class="w-full border border-gray-200 rounded-lg px-3 py-2 pr-10 text-sm focus:ring-2 focus:ring-green-500 outline-none">
+                  <button type="button" onclick="togglePw('pwConfirm',this)" class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-lg">👁</button>
+                </div>
+              </div>
+              <p class="text-xs text-gray-400">Min 8 characters, must include a capital letter and a number</p>
+              <div id="pwMsg" class="text-xs hidden"></div>
+              <button onclick="changePassword()" class="w-full bg-blue-600 text-white font-semibold py-2.5 rounded-xl hover:bg-blue-700 transition-colors text-sm">Update Password</button>
+              <div class="text-center">
+                <a href="/forgot-password" class="text-xs text-green-600 hover:underline">Forgot your password?</a>
+              </div>
+            </div>
+          </div>
+
+        </div>
       </div>
     </div>
-    ${footerHtml}
     <script>
+    var _token = localStorage.getItem('bazaarpk_token') || '';
+    var _userId = 0;
+    var _userData = null;
+    try {
+      _userData = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
+      if (_userData) _userId = _userData.id || _userData.user_id || 0;
+    } catch(e) {}
+
+    // Redirect to login if no token at all
+    if (!_token) {
+      window.location.href = '/login?redirect=/dashboard';
+    } else {
+      loadDashboard();
+    }
     function formatPrice(p) {
       if (p >= 10000000) return 'Rs ' + (p/10000000).toFixed(1) + ' Cr';
       if (p >= 100000) return 'Rs ' + (p/100000).toFixed(1) + ' Lac';
       return 'Rs ' + p.toLocaleString('en-PK');
     }
-    const user = JSON.parse(localStorage.getItem('bazaarpk_user') || 'null');
-    const token = localStorage.getItem('bazaarpk_token');
-    if (!user || !token) {
-      document.getElementById('authGate').classList.remove('hidden');
-    } else {
-      document.getElementById('dashboardContent').classList.remove('hidden');
-      document.getElementById('welcomeMsg').textContent = 'Welcome back, ' + user.name;
-      loadDashboard();
+    function togglePw(id, btn) {
+      var inp = document.getElementById(id);
+      if (!inp) return;
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+      btn.textContent = inp.type === 'password' ? '👁' : '🙈';
+    }
+    function logout() {
+      fetch('/api/auth/logout', { method: 'POST', headers: { 'Authorization': 'Bearer ' + _token } });
+      localStorage.removeItem('bazaarpk_token');
+      localStorage.removeItem('bazaarpk_user');
+      document.cookie = 'user_token=; path=/; max-age=0';
+      window.location.href = '/';
+    }
+    async function saveProfile() {
+      var name = document.getElementById('profileName').value.trim();
+      var phone = document.getElementById('profilePhone').value.trim();
+      var city = document.getElementById('profileCity').value;
+      var msg = document.getElementById('profileMsg');
+      if (!name) { msg.textContent = 'Name is required'; msg.className = 'text-xs text-red-500'; msg.classList.remove('hidden'); return; }
+      var parts = name.split(' ');
+      var first_name = parts[0];
+      var last_name = parts.slice(1).join(' ') || '';
+      msg.textContent = 'Saving...'; msg.className = 'text-xs text-gray-500'; msg.classList.remove('hidden');
+      try {
+        var res = await fetch('/api/users/profile', {
+          method: 'PUT',
+          headers: { 'Authorization': 'Bearer ' + _token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ first_name: first_name, last_name: last_name, phone: phone, city: city })
+        });
+        var d = await res.json();
+        if (res.ok) {
+          msg.textContent = '✅ Profile updated!';
+          msg.className = 'text-xs text-green-600';
+          setTimeout(function(){ msg.classList.add('hidden'); }, 3000);
+        } else {
+          msg.textContent = '❌ ' + (d.error || 'Failed');
+          msg.className = 'text-xs text-red-500';
+        }
+      } catch(e) {
+        msg.textContent = '❌ Network error';
+        msg.className = 'text-xs text-red-500';
+      }
+    }
+    async function changePassword() {
+      var current = document.getElementById('pwCurrent').value;
+      var newPw = document.getElementById('pwNew').value;
+      var confirm = document.getElementById('pwConfirm').value;
+      var msg = document.getElementById('pwMsg');
+      if (!current || !newPw || !confirm) { msg.textContent = 'All fields required'; msg.className = 'text-xs text-red-500'; msg.classList.remove('hidden'); return; }
+      if (newPw !== confirm) { msg.textContent = 'Passwords do not match'; msg.className = 'text-xs text-red-500'; msg.classList.remove('hidden'); return; }
+      if (newPw.length < 8) { msg.textContent = 'Min 8 characters required'; msg.className = 'text-xs text-red-500'; msg.classList.remove('hidden'); return; }
+      msg.textContent = 'Updating...'; msg.className = 'text-xs text-gray-500'; msg.classList.remove('hidden');
+      try {
+        var res = await fetch('/api/users/change-password', {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + _token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_password: current, new_password: newPw })
+        });
+        var d = await res.json();
+        if (res.ok) {
+          msg.textContent = '✅ Password changed! Signing you out...';
+          msg.className = 'text-xs text-green-600';
+          document.getElementById('pwCurrent').value = '';
+          document.getElementById('pwNew').value = '';
+          document.getElementById('pwConfirm').value = '';
+          setTimeout(function(){
+            localStorage.removeItem('bazaarpk_token');
+            localStorage.removeItem('bazaarpk_user');
+            document.cookie = 'user_token=; path=/; max-age=0';
+            window.location.href = '/login';
+          }, 2000);
+        } else {
+          msg.textContent = '❌ ' + (d.error || 'Failed');
+          msg.className = 'text-xs text-red-500';
+        }
+      } catch(e) {
+        msg.textContent = '❌ Network error';
+        msg.className = 'text-xs text-red-500';
+      }
     }
     async function loadDashboard() {
       try {
-        const res = await fetch('/api/users/' + user.id + '/listings', {
-          headers: { 'Authorization': 'Bearer ' + token }
-        });
-        const data = await res.json();
+        var me = null;
+        if (_token) {
+          try {
+            const meRes = await fetch('/api/users/me', { headers: { 'Authorization': 'Bearer ' + _token } });
+            if (meRes.ok) {
+              const meData = await meRes.json();
+              me = meData.user || meData;
+              _userData = me; _userId = me.id;
+              localStorage.setItem('bazaarpk_user', JSON.stringify(me));
+            } else if (meRes.status === 401) {
+              localStorage.removeItem('bazaarpk_token');
+              localStorage.removeItem('bazaarpk_user');
+              window.location.href = '/login?redirect=/dashboard'; return;
+            }
+          } catch(e) {}
+        }
+        if (!me && _userData) { me = _userData; _userId = me.id || me.user_id || 0; }
+        if (!me) { window.location.href = '/login?redirect=/dashboard'; return; }
+
+        var displayName = me.name || ((me.first_name||'') + ' ' + (me.last_name||'')).trim() || me.email || 'there';
+        document.getElementById('welcomeMsg').textContent = 'Welcome back, ' + displayName + '!';
+        var pn = document.getElementById('profileName'); if (pn) pn.value = me.name || ((me.first_name||'') + ' ' + (me.last_name||'')).trim() || '';
+        var pp = document.getElementById('profilePhone'); if (pp) pp.value = me.phone || '';
+        var pe = document.getElementById('profileEmailVal'); if (pe) pe.value = me.email || '';
+        var pwh = document.getElementById('pwEmailHidden'); if (pwh) pwh.value = me.email || '';
+        var pc = document.getElementById('profileCity');
+        if (pc && me.city) { for(var ci=0;ci<pc.options.length;ci++){ if(pc.options[ci].value===me.city){pc.selectedIndex=ci;break;} } }
+
+        if (!_userId) {
+          document.getElementById('myListings').innerHTML = '<p class="text-center text-gray-500 py-8 text-sm">Sign out and sign in again to load your listings.</p>';
+          return;
+        }
+        const listRes = await fetch('/api/users/' + _userId + '/listings', { headers: { 'Authorization': 'Bearer ' + _token } });
+        const data = await listRes.json();
         const items = data.items || [];
         const totalViews = items.reduce((s, i) => s + (i.views || 0), 0);
         const totalSaves = items.reduce((s, i) => s + (i.saves || 0), 0);
         document.getElementById('statAds').textContent = items.length;
         document.getElementById('statViews').textContent = totalViews;
         document.getElementById('statSaves').textContent = totalSaves;
-        document.getElementById('statRating').textContent = user.rating ? user.rating.toFixed(1) : 'New';
+        document.getElementById('statRating').textContent = 'New';
 
         if (items.length === 0) {
           document.getElementById('myListings').innerHTML = '<div class="text-center py-10"><p class="text-4xl mb-3">📋</p><p class="text-gray-500 mb-4">You have not posted any ads yet</p><a href="/post-ad" class="inline-block bg-green-600 text-white font-semibold px-5 py-2.5 rounded-xl hover:bg-green-700 text-sm">Post Your First Ad</a></div>';
           return;
+        }
+
+        // Show popup for expired listings (only once per session)
+        const expiredReactivatable = items.filter(l => l.status === 'expired' && (l.repost_count||0) < 1);
+        const expiredPermanent = items.filter(l => l.status === 'expired' && (l.repost_count||0) >= 1);
+        if ((expiredReactivatable.length > 0 || expiredPermanent.length > 0) && !sessionStorage.getItem('expiry_notified')) {
+          sessionStorage.setItem('expiry_notified', '1');
+          const modal = document.createElement('div');
+          modal.id = 'expiry-modal';
+          modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+          modal.innerHTML = '<div style="background:white;border-radius:16px;padding:28px;max-width:480px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,0.2);">' +
+            '<div style="font-size:36px;text-align:center;margin-bottom:12px;">⏰</div>' +
+            '<h2 style="font-size:18px;font-weight:700;color:#111;text-align:center;margin-bottom:8px;">Your Listing' + (expiredReactivatable.length + expiredPermanent.length > 1 ? 's Have' : ' Has') + ' Expired</h2>' +
+            (expiredReactivatable.length > 0 ?
+              '<p style="color:#555;font-size:14px;text-align:center;margin-bottom:16px;">The following ad' + (expiredReactivatable.length > 1 ? 's were' : ' was') + ' displayed for 30 days and can be reactivated once for another 30 days:</p>' +
+              '<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px;margin-bottom:16px;">' +
+              expiredReactivatable.map(l => '<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid #dcfce7;">' +
+                '<div><p style="font-size:13px;font-weight:600;color:#111;">' + l.title + '</p><p style="font-size:11px;color:#666;">Rs ' + (l.price||0).toLocaleString() + '</p></div>' +
+                '<button onclick="reactivateFromPopup(' + l.id + ')" style="background:#16a34a;color:white;border:none;padding:6px 14px;border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;">♻ Reactivate</button>' +
+              '</div>').join('') + '</div>' : '') +
+            (expiredPermanent.length > 0 ?
+              '<p style="color:#888;font-size:13px;text-align:center;margin-bottom:12px;">The following ad' + (expiredPermanent.length > 1 ? 's have' : ' has') + ' been displayed for 60 days total and cannot be reactivated. Please post a new listing:</p>' +
+              '<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:12px;margin-bottom:16px;">' +
+              expiredPermanent.map(l => '<p style="font-size:13px;color:#dc2626;padding:4px 0;">🚫 ' + l.title + '</p>').join('') + '</div>' : '') +
+            '<div style="display:flex;gap:8px;justify-content:center;">' +
+            '<button onclick="closeExpiryModal()" style="background:#f3f4f6;color:#374151;border:none;padding:10px 20px;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;">Close</button>' +
+            '<a href="/post-ad" style="background:#16a34a;color:white;text-decoration:none;padding:10px 20px;border-radius:10px;font-size:14px;font-weight:600;">+ Post New Ad</a>' +
+            '</div></div>';
+          document.body.appendChild(modal);
         }
         const statusBadge = (s) => {
           if (s === 'active') return '<span class="bg-green-100 text-green-700 text-xs font-semibold px-2 py-0.5 rounded-full">✓ Active</span>';
@@ -4008,30 +4451,62 @@ app.get('/dashboard', (c) => {
           return '<span class="bg-gray-100 text-gray-600 text-xs font-semibold px-2 py-0.5 rounded-full">' + s + '</span>';
         };
         const catIcons = {"Mobile & Computers":"📱","Cars":"🚗","Property":"🏠","Furniture":"🛋️","Fashion":"👗","Bikes":"🏍️","Jobs":"💼","Kids":"🧸","Services":"🔧","Animals":"🐾","Sports":"⚽","Books":"📚","Other":"📦"};
-        document.getElementById('myListings').innerHTML = items.map(l => \`
-          <div class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
-            <div class="w-12 h-12 bg-gray-100 rounded-lg flex items-center justify-center text-xl flex-shrink-0">\${catIcons[l.category]||'📦'}</div>
-            <div class="flex-1 min-w-0">
-              <p class="font-semibold text-gray-900 text-sm truncate">\${l.title}</p>
-              <div class="flex items-center gap-3 mt-1 flex-wrap">
-                <span class="font-semibold text-green-600 text-xs">\${formatPrice(l.price)}</span>
-                <span class="text-xs text-gray-400">👁 \${l.views||0}</span>
-                \${statusBadge(l.status)}
-              </div>
-            </div>
-            \${l.status === 'active' ? \`<a href="/listings/\${l.id}" class="text-xs text-green-600 hover:underline flex-shrink-0 font-medium">View →</a>\` : ''}
-          </div>\`).join('');
+        document.getElementById('myListings').innerHTML = items.map(function(l) {
+          var photo = l.photos && l.photos[0] ? '<img src="' + l.photos[0] + '" class="w-12 h-12 object-cover rounded-lg">' : '<span class="text-xl">' + (catIcons[l.category]||'📦') + '</span>';
+          var expiry = l.status === 'active' && l.expires_at ? ' <span class="text-xs text-gray-400">· Exp ' + new Date(l.expires_at).toLocaleDateString('en-PK',{day:'numeric',month:'short'}) + '</span>' : '';
+          var permExp = l.status === 'expired' && l.repost_count >= 1 ? '<span class="text-xs text-red-500">Permanently expired</span>' : '';
+          var reactBtn = l.status === 'expired' && (l.repost_count||0) < 1 ? '<button onclick="reactivateListing(' + l.id + ')" class="text-xs bg-blue-600 text-white px-3 py-1.5 rounded-lg hover:bg-blue-700 font-medium">♻ Reactivate</button>' : '';
+          var viewLink = l.status === 'active' ? '<a href="/listings/' + l.id + '" class="text-xs text-green-600 hover:underline font-medium">View →</a>' : '';
+          return '<div class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">' +
+            '<div class="w-12 h-12 bg-gray-100 rounded-lg flex items-center justify-center flex-shrink-0">' + photo + '</div>' +
+            '<div class="flex-1 min-w-0">' +
+              '<p class="font-semibold text-gray-900 text-sm truncate">' + l.title + '</p>' +
+              '<div class="flex items-center gap-3 mt-1 flex-wrap">' +
+                '<span class="font-semibold text-green-600 text-xs">' + formatPrice(l.price) + '</span>' +
+                '<span class="text-xs text-gray-400">👁 ' + (l.views||0) + '</span>' +
+                statusBadge(l.status) + expiry + permExp +
+              '</div>' +
+            '</div>' +
+            '<div class="flex gap-2 items-center flex-shrink-0">' + reactBtn + viewLink + '</div>' +
+          '</div>';
+        }).join('');
       } catch(e) {
         document.getElementById('myListings').innerHTML = '<p class="text-center text-red-500 py-8 text-sm">Error loading your listings</p>';
       }
     }
-    function logout() {
-      fetch('/api/auth/logout', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token } });
-      localStorage.removeItem('bazaarpk_token');
-      localStorage.removeItem('bazaarpk_user');
-      window.location.href = '/';
+    async function reactivateFromPopup(id) {
+      const res = await fetch('/api/listings/' + id + '/reactivate', { method: 'POST', headers: { 'Authorization': 'Bearer ' + _token, 'Content-Type': 'application/json' } });
+      const d = await res.json();
+      if (res.ok) {
+        const expDate = new Date(d.expires_at).toLocaleDateString('en-PK', {day:'numeric',month:'long',year:'numeric'});
+        document.getElementById('expiry-modal').remove();
+        alert('Listing reactivated! Active until ' + expDate + '. This was your one allowed repost - after expiry you must create a new ad.');
+        loadDashboard();
+      } else {
+        alert('Error: ' + (d.message || d.error || 'Failed to reactivate'));
+      }
     }
+    // Fix loadMyListings ref
+    function loadMyListings() { loadDashboard(); }
+    function closeExpiryModal() { var m = document.getElementById('expiry-modal'); if(m) m.remove(); }
+    async function reactivateListing(id) {
+      if (!confirm('Reactivate for another 30 days? Note: each listing can only be reposted ONCE.')) return;
+      const res = await fetch('/api/listings/' + id + '/reactivate', { method: 'POST', headers: { 'Authorization': 'Bearer ' + _token, 'Content-Type': 'application/json' } });
+      const d = await res.json();
+      if (res.ok) {
+        const expDate = new Date(d.expires_at).toLocaleDateString('en-PK', {day:'numeric',month:'long',year:'numeric'});
+        alert('Listing reactivated! Active until ' + expDate + '. This was your one allowed repost - after expiry you must create a new ad.');
+        loadMyListings();
+      } else if (d.error === 'permanently_expired') {
+        alert('This listing has expired permanently (60 days total shown). Please create a new listing to continue selling.');
+      } else {
+        alert('Error: ' + (d.message || d.error || 'Failed to reactivate'));
+      }
+    }
+    // Init
+    if (_token || _userId) { loadDashboard(); }
     </script>
+    ${footerHtml}
   `))
 })
 
@@ -4142,12 +4617,18 @@ app.get('/api/admin/stats', async (c) => {
   if (!admin) return c.json({ error: 'Unauthorized' }, 401)
   try {
     const { DB } = c.env
-    const [users, listings, pending, active, rejected] = await Promise.all([
+    // Auto-expire any listings past their expiry date
+    await DB.prepare(`
+      UPDATE listings SET status='expired', updated_at=CURRENT_TIMESTAMP
+      WHERE status='active' AND expires_at IS NOT NULL AND expires_at < datetime('now')
+    `).run()
+    const [users, listings, pending, active, rejected, expired] = await Promise.all([
       DB.prepare(`SELECT COUNT(*) as c FROM users`).first<any>(),
       DB.prepare(`SELECT COUNT(*) as c FROM listings`).first<any>(),
       DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE photo_status='pending_review'`).first<any>(),
       DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE status='active' AND photo_status='approved'`).first<any>(),
       DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE photo_status='rejected'`).first<any>(),
+      DB.prepare(`SELECT COUNT(*) as c FROM listings WHERE status='expired'`).first<any>(),
     ])
     return c.json({
       users: users?.c || 0,
@@ -4155,6 +4636,7 @@ app.get('/api/admin/stats', async (c) => {
       pending_review: pending?.c || 0,
       active_listings: active?.c || 0,
       rejected: rejected?.c || 0,
+      expired: expired?.c || 0,
     })
   } catch (e: any) {
     return c.json({ error: e?.message }, 500)
@@ -4233,6 +4715,7 @@ app.get('/api/admin/listings', async (c) => {
     else if (filter === 'approved') { where += ` AND l.photo_status='approved'`; }
     else if (filter === 'rejected') { where += ` AND l.photo_status='rejected'`; }
     else if (filter === 'active') { where += ` AND l.status='active'`; }
+    else if (filter === 'expired') { where += ` AND l.status='expired'`; }
     if (search) {
       where += ` AND (l.title LIKE ? OR l.category LIKE ?)`
       params.push(`%${search}%`, `%${search}%`)
@@ -4240,7 +4723,7 @@ app.get('/api/admin/listings', async (c) => {
     const total = await DB.prepare(`SELECT COUNT(*) as c FROM listings l WHERE ${where}`).bind(...params).first<any>()
     const rows = await DB.prepare(`
       SELECT l.id, l.title, l.price, l.category, l.city, l.condition, l.photos,
-             l.status, l.photo_status, l.admin_note, l.rejection_reason,
+             l.status, l.photo_status, l.admin_note, l.rejection_reason, l.approved_at, l.expires_at, l.active_days, l.repost_count,
              l.featured, l.views, l.saves, l.created_at,
              (u.first_name || ' ' || u.last_name) as seller_name,
              u.email as seller_email, u.id as seller_id, u.cnic_verified as seller_verified
@@ -4258,6 +4741,37 @@ app.get('/api/admin/listings', async (c) => {
   }
 })
 
+
+// POST /api/listings/:id/reactivate — user reactivates expired listing once
+app.post('/api/listings/:id/reactivate', async (c) => {
+  try {
+    const { DB } = c.env
+    const auth = c.req.header('Authorization')
+    const token = auth?.replace('Bearer ', '')
+    if (!token) return c.json({ error: 'Login required' }, 401)
+    const session = await DB.prepare(`SELECT user_id FROM sessions WHERE token=? AND expires_at > datetime('now')`).bind(token).first<any>()
+    if (!session) return c.json({ error: 'Session expired' }, 401)
+    const id = parseInt(c.req.param('id'))
+    const listing = await DB.prepare(`
+      SELECT id, user_id, status, repost_count, expires_at, active_days FROM listings WHERE id=?
+    `).bind(id).first<any>()
+    if (!listing) return c.json({ error: 'Listing not found' }, 404)
+    if (listing.user_id !== session.user_id) return c.json({ error: 'Unauthorized' }, 403)
+    if (listing.repost_count >= 1) {
+      return c.json({ error: 'permanently_expired', message: 'This ad has already been reposted once. Please create a new listing.' }, 400)
+    }
+    if (listing.status === 'active') return c.json({ error: 'Listing is already active' }, 400)
+    const days = listing.active_days || 30
+    const newExpiry = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    await DB.prepare(`
+      UPDATE listings SET status='active', repost_count=1, expires_at=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
+    `).bind(newExpiry, id).run()
+    return c.json({ success: true, expires_at: newExpiry, message: 'Listing reactivated for another 30 days. After this it will expire permanently.' })
+  } catch (e: any) {
+    return c.json({ error: e?.message }, 500)
+  }
+})
+
 // PUT /api/admin/listings/:id/approve
 app.put('/api/admin/listings/:id/approve', async (c) => {
   const admin = await requireAdmin(c)
@@ -4265,7 +4779,9 @@ app.put('/api/admin/listings/:id/approve', async (c) => {
   try {
     const { DB } = c.env
     const id = parseInt(c.req.param('id'))
-    const { note } = await c.req.json().catch(() => ({ note: '' }))
+    const body = await c.req.json().catch(() => ({ note: '', active_days: 30 }))
+    const note = body.note || ''
+    const days = parseInt(body.active_days) || 30
     // Enforce photo requirement: cannot approve without photos
     const listing = await DB.prepare(`SELECT photos FROM listings WHERE id=?`).bind(id).first() as any
     if (!listing) return c.json({ error: 'Listing not found' }, 404)
@@ -4273,9 +4789,13 @@ app.put('/api/admin/listings/:id/approve', async (c) => {
     if (!photos || photos.length === 0) {
       return c.json({ error: 'Cannot approve: this listing has no photos. Ask the seller to add photos before approving.' }, 400)
     }
+    const approvedAt = new Date().toISOString()
+    const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
     await DB.prepare(`
-      UPDATE listings SET photo_status='approved', status='active', admin_note=?, rejection_reason=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?
-    `).bind(note || null, id).run()
+      UPDATE listings SET photo_status='approved', status='active', admin_note=?,
+        rejection_reason=NULL, approved_at=?, expires_at=?, active_days=?,
+        repost_count=0, updated_at=CURRENT_TIMESTAMP WHERE id=?
+    `).bind(note || null, approvedAt, expiresAt, days, id).run()
     return c.json({ success: true })
   } catch (e: any) {
     return c.json({ error: e?.message }, 500)
@@ -4307,7 +4827,7 @@ app.put('/api/admin/listings/:id', async (c) => {
   try {
     const { DB } = c.env
     const id = parseInt(c.req.param('id'))
-    const { status, featured, title, price, description } = await c.req.json()
+    const { status, featured, title, price, description, expires_at } = await c.req.json()
     const updates: string[] = []
     const params: any[] = []
     if (typeof status !== 'undefined') { updates.push('status=?'); params.push(status) }
@@ -4315,6 +4835,7 @@ app.put('/api/admin/listings/:id', async (c) => {
     if (typeof title !== 'undefined') { updates.push('title=?'); params.push(title) }
     if (typeof price !== 'undefined') { updates.push('price=?'); params.push(price) }
     if (typeof description !== 'undefined') { updates.push('description=?'); params.push(description) }
+    if (typeof expires_at !== 'undefined') { updates.push('expires_at=?'); params.push(expires_at) }
     if (updates.length === 0) return c.json({ error: 'Nothing to update' }, 400)
     updates.push('updated_at=CURRENT_TIMESTAMP')
     params.push(id)
@@ -4852,7 +5373,7 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
 
           <!-- OVERVIEW TAB -->
           <div id="tab-content-overview" class="tab-content">
-            <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
+            <div class="grid grid-cols-2 md:grid-cols-6 gap-4 mb-6">
               <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
                 <div id="stat-users" class="text-3xl font-extrabold text-blue-600">${stats.users}</div>
                 <div class="text-xs text-gray-500 mt-1">Total Users</div>
@@ -4872,6 +5393,10 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
               <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
                 <div id="stat-rejected" class="text-3xl font-extrabold text-red-500">${stats.rejected}</div>
                 <div class="text-xs text-gray-500 mt-1">Rejected</div>
+              </div>
+              <div class="bg-white rounded-xl border border-gray-100 p-4 text-center shadow-sm">
+                <div id="stat-expired" class="text-3xl font-extrabold text-gray-400">${stats.expired || 0}</div>
+                <div class="text-xs text-gray-500 mt-1">Expired</div>
               </div>
             </div>
             <div class="bg-white rounded-xl border border-orange-200 p-5 mb-4">
@@ -4907,6 +5432,7 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
                   <option value="approved">Approved</option>
                   <option value="rejected">Rejected</option>
                   <option value="active">Active</option>
+                  <option value="expired">Expired</option>
                 </select>
                 <button onclick="loadAllListings()" class="bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-green-700">Search</button>
               </div>
@@ -5136,6 +5662,8 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
     }
 
     function statusBadge(status, photoStatus) {
+      if (status === 'expired') return '<span class="bg-gray-100 text-gray-500 text-xs px-2 py-0.5 rounded-full font-medium">⏰ Expired</span>';
+      if (status === 'active') return '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full font-medium">✅ Active</span>';
       const badges = {
         'approved': '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full font-medium">✅ Approved</span>',
         'pending_review': '<span class="bg-orange-100 text-orange-700 text-xs px-2 py-0.5 rounded-full font-medium animate-pulse">⏳ Pending Review</span>',
@@ -5153,6 +5681,7 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
       document.getElementById('stat-pending').textContent = data.pending_review;
       document.getElementById('stat-active').textContent = data.active_listings;
       document.getElementById('stat-rejected').textContent = data.rejected;
+      document.getElementById('stat-expired').textContent = data.expired || 0;
 
       // Load latest 5 pending
       const pRes = await fetch('/api/admin/listings?filter=pending&page=1', { headers: authHeaders() });
@@ -5244,17 +5773,28 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
           document.getElementById('listings-pagination').innerHTML = '';
           return;
         }
-        container.innerHTML = '<div class="bg-white rounded-xl border border-gray-100 overflow-hidden shadow-sm"><table class="w-full text-sm"><thead class="bg-gray-50 border-b border-gray-100"><tr><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Listing</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden md:table-cell">Seller</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden lg:table-cell">Price</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Status</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Actions</th></tr></thead><tbody>' +
+        container.innerHTML = '<div class="bg-white rounded-xl border border-gray-100 overflow-hidden shadow-sm"><table class="w-full text-sm"><thead class="bg-gray-50 border-b border-gray-100"><tr><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Listing</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden md:table-cell">Seller</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden lg:table-cell">Price</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs hidden lg:table-cell">Approved / Expiry</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Status</th><th class="text-left px-4 py-3 font-semibold text-gray-600 text-xs">Actions</th></tr></thead><tbody>' +
           data.items.map(l => {
             const photoImg = (l.photos && l.photos[0]) ? '<img src="'+l.photos[0]+'" class="w-full h-full object-cover">' : '📦';
             const approveBtn = l.photo_status === 'pending_review' ?
+              '<div class="flex items-center gap-1"><input type="number" id="days-'+l.id+'" value="30" min="7" max="90" class="w-12 text-xs border border-gray-300 rounded px-1 py-0.5 text-center" title="Active days"><span class="text-xs text-gray-400">d</span>' +
               '<button onclick="approveListing('+l.id+')" class="bg-green-600 text-white text-xs px-2 py-1 rounded-lg hover:bg-green-700" title="Approve">✓</button>' +
-              '<button onclick="openRejectModal('+l.id+')" class="bg-red-500 text-white text-xs px-2 py-1 rounded-lg hover:bg-red-600" title="Reject">✕</button>' : '';
+              '<button onclick="openRejectModal('+l.id+')" class="bg-red-500 text-white text-xs px-2 py-1 rounded-lg hover:bg-red-600" title="Reject">✕</button></div>' : '';
+            const approvedCell = l.approved_at ?
+              '<p class="text-xs text-gray-500">✅ ' + new Date(l.approved_at).toLocaleDateString('en-PK',{day:'numeric',month:'short',year:'numeric'}) + '</p>' +
+              (l.expires_at ?
+                '<div class="flex items-center gap-1 mt-0.5">' +
+                '<input type="date" id="expiry-'+l.id+'" value="' + l.expires_at.substring(0,10) + '" class="text-xs border border-gray-200 rounded px-1 py-0.5 text-orange-600 w-28">' +
+                '<button onclick="updateExpiry(' + l.id + ')" class="text-xs bg-orange-500 text-white px-1.5 py-0.5 rounded hover:bg-orange-600">💾</button>' +
+                '</div>' : '') +
+              (l.repost_count >= 1 ? '<p class="text-xs text-purple-500 mt-0.5">♻ Reposted once</p>' : '') :
+              '<p class="text-xs text-gray-300">Not yet approved</p>';
             const featuredBadge = l.featured ? '<span class="ml-1 text-xs bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded-full">⭐</span>' : '';
             return '<tr class="border-b border-gray-50 hover:bg-gray-50">' +
               '<td class="px-4 py-3"><div class="flex items-center gap-2"><div class="w-9 h-9 bg-gray-100 rounded-lg flex items-center justify-center text-base flex-shrink-0 overflow-hidden">'+photoImg+'</div><div class="min-w-0"><p class="font-medium text-gray-900 truncate max-w-[180px]">'+l.title+'</p><p class="text-xs text-gray-400">'+l.category+' · '+l.city+'</p></div></div></td>' +
               '<td class="px-4 py-3 hidden md:table-cell"><p class="font-medium text-gray-700 text-xs">'+(l.seller_name||'')+'</p><p class="text-gray-400 text-xs">'+(l.seller_email||'')+'</p></td>' +
               '<td class="px-4 py-3 hidden lg:table-cell"><span class="font-semibold text-green-700">'+formatPrice(l.price)+'</span></td>' +
+              '<td class="px-4 py-3 hidden lg:table-cell">'+approvedCell+'</td>' +
               '<td class="px-4 py-3">'+statusBadge(l.status, l.photo_status)+featuredBadge+'</td>' +
               '<td class="px-4 py-3"><div class="flex gap-1">'+approveBtn+
                 '<button class="edit-btn border border-blue-200 text-blue-700 text-xs px-2 py-1 rounded-lg hover:bg-blue-50" title="Edit" data-id="'+l.id+'" data-title="'+encodeURIComponent(l.title||'')+'" data-price="'+l.price+'" data-desc="'+encodeURIComponent(l.description||'')+'" data-status="'+l.status+'" data-featured="'+(l.featured?1:0)+'">✏️</button>' +
@@ -5371,10 +5911,25 @@ function adminDashboardHtml(adminName: string, adminToken: string, stats: any, p
     }
 
     // APPROVE / REJECT ACTIONS
+    async function updateExpiry(id) {
+      const input = document.getElementById('expiry-' + id);
+      const dateVal = input ? input.value : null;
+      if (!dateVal) return;
+      const expiresAt = new Date(dateVal).toISOString();
+      const isActive = new Date(dateVal) > new Date();
+      const body = { expires_at: expiresAt };
+      if (isActive) body.status = 'active';
+      const res = await fetch('/api/admin/listings/' + id, { method: 'PUT', headers: authHeaders(), body: JSON.stringify(body) });
+      if (res.ok) showToast(isActive ? '✅ Listing reactivated with new expiry!' : '⏱ Expiry date updated', 'green');
+      else showToast('❌ Failed to update expiry', 'red');
+      loadAllListings(allListingsPage);
+    }
     async function approveListing(id) {
-      const res = await fetch(\`/api/admin/listings/\${id}/approve\`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify({}) });
-      if (res.ok) { showToast('✅ Listing approved and published!', 'green'); loadOverview(); loadPendingListings(); if (!document.getElementById('tab-content-listings').classList.contains('hidden')) loadAllListings(); }
-      else showToast('❌ Failed to approve', 'red');
+      const daysInput = document.getElementById('days-' + id);
+      const days = daysInput ? (parseInt(daysInput.value) || 30) : 30;
+      const res = await fetch(\`/api/admin/listings/\${id}/approve\`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify({ active_days: days }) });
+      if (res.ok) { showToast('✅ Listing approved — active for ' + days + ' days!', 'green'); loadOverview(); loadPendingListings(); if (!document.getElementById('tab-content-listings').classList.contains('hidden')) loadAllListings(); }
+      else { const d = await res.json(); showToast('❌ ' + (d.error || 'Failed to approve'), 'red'); }
     }
 
     function openRejectModal(id) {
