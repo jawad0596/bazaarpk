@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BazaarPK</string>
+    <string name="title_activity_main">BazaarPK</string>
+    <string name="package_name">com.bazaarpk.app</string>
+    <string name="custom_url_scheme">com.bazaarpk.app</string>
+</resources>

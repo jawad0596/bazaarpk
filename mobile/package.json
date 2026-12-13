@@ -1,0 +1,23 @@
+{
+  "name": "bazaarpk-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BazaarPK Android app (Capacitor shell for bazaarpk.com)",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "sync": "cap sync android",
+    "open": "cap open android",
+    "assets": "capacitor-assets generate --android --iconBackgroundColor '#1a237e' --iconBackgroundColorDark '#1a237e' --splashBackgroundColor '#1a237e' --splashBackgroundColorDark '#1a237e'"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/splash-screen": "^9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^9.2.0"
+  }
+}
