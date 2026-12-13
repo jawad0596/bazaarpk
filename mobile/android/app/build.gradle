@@ -14,8 +14,8 @@ android {
         applicationId "com.bazaarpk.app"
         minSdkVersion rootProject.ext.minSdkVersion
         // CI passes the GitHub run number so every Play upload gets a higher versionCode.
-        versionCode (System.getenv("VERSION_CODE") ?: "1").toInteger()
-        versionName System.getenv("VERSION_NAME") ?: "1.0.0"
+        versionCode = (System.getenv("VERSION_CODE") ?: "1").toInteger()
+        versionName = System.getenv("VERSION_NAME") ?: "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -37,17 +37,17 @@ android {
     signingConfigs {
         release {
             if (releaseStoreFile) {
-                storeFile file(releaseStoreFile)
-                storePassword signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
-                keyAlias signingValue("ANDROID_KEY_ALIAS", "keyAlias")
-                keyPassword signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+                storeFile = file(releaseStoreFile)
+                storePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+                keyAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+                keyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
             }
         }
     }
     buildTypes {
         release {
             if (releaseStoreFile) {
-                signingConfig signingConfigs.release
+                signingConfig = signingConfigs.release
             }
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
